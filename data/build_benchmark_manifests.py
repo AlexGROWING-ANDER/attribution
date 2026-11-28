@@ -26,6 +26,8 @@ AGENT_CASE = re.compile(r"^(?P<app>.+)_(?P<test_id>test_\d+)$")
 USER_REQUEST = re.compile(r"### User Request ###\s*(.+?)(?:\n\s*---|\Z)", re.S)
 OSWORLD_TEXT_SUFFIXES = {".json", ".jsonl", ".txt", ".log"}
 OSWORLD_EXCLUDED = {"step_index.json", "input_index.json", "identity.json"}
+OSWORLD_STEP_DIR = re.compile(r"step_(?P<step>\d+)$")
+OSWORLD_MODULE_LOG = re.compile(r"step_(?P<step>\d+)_.+\.json$")
 
 
 def read_json(path: Path):
@@ -532,22 +534,127 @@ def osworld_case_id(app: str, task_name: str, attempt_name: str) -> str:
     return value
 
 
-def osworld_attempts(cases_root: Path) -> list[tuple[str, Path]]:
+def osworld_attempts(package: Path) -> list[tuple[str, Path]]:
+    package = Path(package).resolve()
+    cases_root = (package / "cases").resolve()
+    manifest_path = package / "manifest.json"
+    record = read_json(manifest_path)
+    rows = record.get("cases") if isinstance(record, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"{manifest_path}: OSWorld manifest contains no cases")
     attempts = []
-    for attempt in sorted(cases_root.glob("*/*/attempt_*")):
-        if not attempt.is_dir() or attempt.name.startswith("."):
+    seen_paths = set()
+    seen_case_ids = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f"{manifest_path}: OSWorld case entry is not an object")
+        if row.get("state") != "ready":
             continue
-        relative = attempt.relative_to(cases_root)
-        if len(relative.parts) != 3:
-            continue
-        app, task_name, attempt_name = relative.parts
-        attempts.append((osworld_case_id(app, task_name, attempt_name), attempt))
+        raw_path = row.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError(f"{manifest_path}: OSWorld case has no path")
+        relative = Path(raw_path.replace("\\", "/"))
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"{manifest_path}: OSWorld case path is not local: {raw_path}")
+        attempt = (package / relative).resolve()
+        if not attempt.is_relative_to(cases_root) or not attempt.is_dir():
+            raise ValueError(f"{manifest_path}: OSWorld case directory is missing: {raw_path}")
+        local = attempt.relative_to(cases_root)
+        if len(local.parts) != 3:
+            raise ValueError(
+                f"{manifest_path}: OSWorld case path must be <app>/<task>/<attempt>: {raw_path}"
+            )
+        app, task_name, attempt_name = local.parts
+        expected_task_id = f"{app}/{task_name}"
+        if row.get("task_id") not in (None, expected_task_id):
+            raise ValueError(f"{manifest_path}: OSWorld task_id differs from its path: {raw_path}")
+        if row.get("attempt") not in (None, attempt_name):
+            raise ValueError(f"{manifest_path}: OSWorld attempt differs from its path: {raw_path}")
+        case_id = osworld_case_id(app, task_name, attempt_name)
+        path_key = local.as_posix()
+        if path_key in seen_paths:
+            raise ValueError(f"{manifest_path}: duplicate OSWorld case path: {raw_path}")
+        if case_id in seen_case_ids:
+            raise ValueError(f"{manifest_path}: duplicate OSWorld case ID: {case_id}")
+        seen_paths.add(path_key)
+        seen_case_ids.add(case_id)
+        attempts.append((case_id, attempt))
     if not attempts:
-        raise ValueError(f"{cases_root}: no OSWorld attempt directories")
-    case_ids = [case_id for case_id, _ in attempts]
-    if len(set(case_ids)) != len(case_ids):
-        raise ValueError(f"{cases_root}: duplicate OSWorld case IDs")
+        raise ValueError(f"{manifest_path}: OSWorld manifest contains no ready cases")
+    attempts.sort(key=lambda item: item[1].relative_to(cases_root).as_posix())
     return attempts
+
+
+def osworld_module_directories(attempt: Path) -> list[Path]:
+    raw_root = attempt / "raw/modules"
+    roots = [raw_root] if raw_root.is_dir() else []
+    roots.append(attempt)
+    for root in roots:
+        directories = sorted(
+            path for path in root.iterdir()
+            if path.is_dir() and OSWORLD_STEP_DIR.fullmatch(path.name)
+        )
+        if directories:
+            return directories
+    return []
+
+
+def osworld_steps(attempt: Path, case_id: str) -> tuple[list[int], dict]:
+    index = read_json(attempt / "step_index.json")
+    entries = index.get("steps") if isinstance(index, dict) else None
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"{case_id}: step_index.json contains no steps")
+    steps = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f"{case_id}: step_index entry is not an object")
+        step = entry.get("step")
+        if type(step) is not int or step < 1:
+            raise ValueError(f"{case_id}: invalid step_index step")
+        steps.append(step)
+        modules = entry.get("modules")
+        if not isinstance(modules, dict) or not modules:
+            raise ValueError(f"{case_id}: step {step} has no module logs")
+        for refs in modules.values():
+            if not isinstance(refs, list) or not refs:
+                raise ValueError(f"{case_id}: step {step} has an empty module log list")
+            for ref in refs:
+                raw_path = ref.get("path") if isinstance(ref, dict) else None
+                if not isinstance(raw_path, str) or not raw_path.strip():
+                    raise ValueError(f"{case_id}: step {step} module log has no path")
+                relative = Path(raw_path.replace("\\", "/"))
+                if relative.is_absolute() or ".." in relative.parts:
+                    raise ValueError(f"{case_id}: module log path is not local: {raw_path}")
+                path = (attempt / relative).resolve()
+                if not path.is_relative_to(attempt.resolve()) or not path.is_file():
+                    raise ValueError(f"{case_id}: module log is missing: {raw_path}")
+    steps = contiguous(steps, case_id)
+    directories = osworld_module_directories(attempt)
+    if not directories:
+        raise ValueError(f"{case_id}: no module step directories")
+    directory_steps = contiguous([
+        int(OSWORLD_STEP_DIR.fullmatch(path.name).group("step")) for path in directories
+    ], case_id)
+    if directory_steps != steps:
+        raise ValueError(f"{case_id}: step_index and module step logs differ")
+    return steps, index
+
+
+def osworld_log_step(relative: str) -> int | None:
+    parts = Path(relative).parts
+    if len(parts) >= 3 and parts[:2] == ("raw", "modules"):
+        match = OSWORLD_STEP_DIR.fullmatch(parts[2])
+        if match:
+            return int(match.group("step"))
+    if len(parts) >= 2:
+        match = OSWORLD_STEP_DIR.fullmatch(parts[0])
+        if match:
+            return int(match.group("step"))
+        if parts[0] == "module_logs":
+            match = OSWORLD_MODULE_LOG.fullmatch(parts[1])
+            if match:
+                return int(match.group("step"))
+    return None
 
 
 def stage_osworld_attempt(attempt: Path, destination: Path) -> None:
@@ -579,7 +686,7 @@ def build_osworld_mobile(base: Path, cache_root: Path, registry: dict,
     evidence_root = Path(evidence_root).resolve()
     requested = set(case_ids) if case_ids is not None else None
     cases = []
-    for case_id, attempt in osworld_attempts(cases_root):
+    for case_id, attempt in osworld_attempts(package):
         if requested is not None and case_id not in requested:
             continue
         task_id = attempt.parent.relative_to(cases_root).as_posix()
@@ -608,19 +715,11 @@ def build_osworld_mobile(base: Path, cache_root: Path, registry: dict,
             json.dumps(role_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
         )
 
-        module_dirs = sorted(
-            path for path in (destination / "raw/modules").glob("step_*")
-            if path.is_dir() and path.name.split("_", 1)[1].isdigit()
-        )
-        steps = contiguous(
-            [int(path.name.split("_", 1)[1]) for path in module_dirs], case_id,
-        )
-        index_steps = sorted({
-            item["step"] for item in read_json(attempt / "step_index.json").get("steps", [])
-            if type(item.get("step")) is int
-        })
-        if index_steps != steps:
-            raise ValueError(f"{case_id}: step_index and module step logs differ")
+        steps, index = osworld_steps(attempt, case_id)
+        if index.get("task_id") not in (None, task_id):
+            raise ValueError(f"{case_id}: step_index task_id differs from its path")
+        if index.get("attempt") not in (None, attempt.name):
+            raise ValueError(f"{case_id}: step_index attempt differs from its path")
 
         inventory = []
         for path, item in sorted(roles.items()):
@@ -654,16 +753,11 @@ def build_osworld_mobile(base: Path, cache_root: Path, registry: dict,
                 continue
             if path.suffix.lower() not in OSWORLD_TEXT_SUFFIXES:
                 continue
-            step = None
-            parts = Path(relative).parts
-            if len(parts) >= 4 and parts[:2] == ("raw", "modules") and parts[2].startswith("step_"):
-                suffix = parts[2].split("_", 1)[1]
-                step = int(suffix) if suffix.isdigit() else None
             inventory.append({
                 "source": relative,
                 "kind": "metadata" if relative == "instruction.json" else "log",
                 "sha256": sha256(path),
-                "step": step,
+                "step": osworld_log_step(relative),
             })
 
         ordered_images = sorted(

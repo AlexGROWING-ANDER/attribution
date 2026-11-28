@@ -142,17 +142,30 @@ class BootstrapTests(unittest.TestCase):
                     "path": f"raw/images/{name}.png", "source": f"{name}.png",
                     "step": step, "phase": phase,
                 }
+            module_names = {
+                1: ("manager", "operator", "grounding", "reflector"),
+                2: ("manager", "operator"),
+            }
+            def modules(step: int) -> dict:
+                return {
+                    name: [{
+                        "path": f"raw/modules/step_{step:03d}/{name}.json",
+                        "source": f"step_{step}/{name}.json",
+                    }]
+                    for name in module_names[step]
+                }
             (root / "step_index.json").write_text(json.dumps({
                 "steps": [
-                    {"step": 1, "images": [image("a", 1, "observation"),
-                                            image("b", 1, "after")]},
-                    {"step": 2, "images": [image("a", 2, "observation")]},
+                    {"step": 1, "modules": modules(1),
+                     "images": [image("a", 1, "observation"),
+                                image("b", 1, "after")]},
+                    {"step": 2, "modules": modules(2),
+                     "images": [image("a", 2, "observation")]},
                 ],
                 "other_images": [image("c", 0, "initial")],
             }), encoding="utf-8")
-            for step in (1, 2):
-                for name in (("manager", "operator", "grounding", "reflector")
-                             if step == 1 else ("manager", "operator")):
+            for step, names in module_names.items():
+                for name in names:
                     (root / f"raw/modules/step_{step:03d}/{name}.json").write_text(
                         json.dumps({"step": step, "module": name}), encoding="utf-8",
                     )
@@ -162,7 +175,23 @@ class BootstrapTests(unittest.TestCase):
             return root
 
         selected = attempt("chrome", "030eeff7-b492-4218-b312-701ec99ee0cc")
-        attempt("os", "37887e8c-da15-4192-923c-08fa390a176d")
+        other = attempt("os", "37887e8c-da15-4192-923c-08fa390a176d")
+        (package / "manifest.json").write_text(json.dumps({
+            "cases": [
+                {
+                    "task_id": "chrome/030eeff7-b492-4218-b312-701ec99ee0cc",
+                    "attempt": "attempt_1",
+                    "path": selected.relative_to(package).as_posix(),
+                    "state": "ready",
+                },
+                {
+                    "task_id": "os/37887e8c-da15-4192-923c-08fa390a176d",
+                    "attempt": "attempt_1",
+                    "path": other.relative_to(package).as_posix(),
+                    "state": "ready",
+                },
+            ],
+        }), encoding="utf-8")
         builder = self.bootstrap.load_manifest_builder()
         registry = self.bootstrap.read_json(
             ROOT / "stepwise/skills/v3/gui-trajectory-attribution/references/template-registry.json"
@@ -191,6 +220,71 @@ class BootstrapTests(unittest.TestCase):
         self.assertFalse((selected / "metadata/image_role_map.json").exists())
         self.assertTrue((evidence / case["case_id"] / "metadata/image_role_map.json").is_file())
         self.assertEqual([path.name for path in evidence.iterdir()], [case["case_id"]])
+
+    def test_osworld_manifest_accepts_mixed_attempt_names(self):
+        base = self.root / "benchmark/OSWorld1.0"
+        package = base / "Mobile_Agent_v3/gpt-5.6-sol"
+        cases_root = package / "cases"
+        entries = [
+            ("multi_apps", "task_a", "attempt_1", "ready"),
+            ("multi_apps", "task_b", "attempt-03", "ready"),
+            ("os", "task_c", "preflight_20261009_012657", "ready"),
+            ("os", "task_d", "attempt_2", "missing"),
+        ]
+        rows = []
+        for app, task, attempt_name, state in entries:
+            attempt = cases_root / app / task / attempt_name
+            attempt.mkdir(parents=True)
+            rows.append({
+                "task_id": f"{app}/{task}",
+                "attempt": attempt_name,
+                "path": attempt.relative_to(package).as_posix(),
+                "state": state,
+            })
+
+        unlisted = cases_root / "multi_apps/task_a/attempt_9"
+        unlisted.mkdir(parents=True)
+        (package / "manifest.json").write_text(
+            json.dumps({"cases": rows}), encoding="utf-8",
+        )
+
+        layout = self.bootstrap.detect_layout(cases_root, self.adapters)
+        self.assertEqual(layout["adapter"], "osworld_gpt56sol_mobile")
+        builder = self.bootstrap.load_manifest_builder()
+        attempts = builder.osworld_attempts(package)
+        self.assertEqual([case_id for case_id, _ in attempts], [
+            "multi_apps_task_a",
+            "multi_apps_task_b_attempt-03",
+            "os_task_c_preflight_20261009_012657",
+        ])
+        self.assertNotIn(unlisted, [attempt for _, attempt in attempts])
+
+    def test_osworld_steps_support_root_step_directories(self):
+        attempt = self.root / "cases/multi_apps/task/attempt_1"
+        for step in (1, 2):
+            step_dir = attempt / f"step_{step}"
+            step_dir.mkdir(parents=True)
+            (step_dir / "manager.json").write_text(
+                json.dumps({"step": step, "module": "manager"}), encoding="utf-8",
+            )
+        (attempt / "step_index.json").write_text(json.dumps({
+            "steps": [
+                {
+                    "step": step,
+                    "modules": {
+                        "manager": [{
+                            "path": f"step_{step}/manager.json",
+                            "source": f"step_{step}/manager.json",
+                        }],
+                    },
+                    "images": [],
+                }
+                for step in (1, 2)
+            ],
+        }), encoding="utf-8")
+        builder = self.bootstrap.load_manifest_builder()
+        self.assertEqual(builder.osworld_steps(attempt, "case_001")[0], [1, 2])
+        self.assertEqual(builder.osworld_log_step("step_2/manager.json"), 2)
 
     def test_actual_directory_names_and_package_case_are_preserved(self):
         packages = [
