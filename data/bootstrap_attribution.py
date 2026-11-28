@@ -18,7 +18,7 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "stepwise/engine"))
-from dataset_paths import group_names, matching_directories  # noqa: E402
+from dataset_paths import group_names, matching_directories, nested_directories  # noqa: E402
 
 DEFAULT_ADAPTERS = REPO / "config/datasets/failure_attribution_benchmark.json"
 DEFAULT_CACHE = REPO / "data/gpt56_image_cache"
@@ -72,13 +72,19 @@ def load_adapter_config(path: Path | None = None) -> list[dict]:
     adapters = config.get("adapters")
     if not isinstance(adapters, list) or not adapters:
         raise ValueError("Dataset adapter configuration contains no adapters")
-    required = {"id", "framework", "group", "package", "cases", "annotation", "builder"}
+    required = {"id", "framework", "group", "package", "cases", "builder"}
     seen = set()
     for adapter in adapters:
         if not isinstance(adapter, dict) or not required.issubset(adapter):
             raise ValueError("Dataset adapter entry is incomplete")
         if adapter["id"] in seen:
             raise ValueError("Duplicate dataset adapter id: " + str(adapter["id"]))
+        annotation = adapter.get("annotation")
+        if annotation is not None and (not isinstance(annotation, str) or not annotation):
+            raise ValueError("Dataset adapter annotation must be a path or null")
+        depth = adapter.get("case_depth", 1)
+        if type(depth) is not int or depth < 1:
+            raise ValueError("Dataset adapter case_depth must be a positive integer")
         group_names(adapter)
         seen.add(adapter["id"])
     return adapters
@@ -99,7 +105,7 @@ def _package_candidates(cases: Path, adapters: list[dict], framework: str | None
             accepted_groups = {name.casefold() for name in group_names(adapter)}
             for package in packages:
                 group = package.parent
-                annotation = package / adapter["annotation"]
+                annotation = package / adapter["annotation"] if adapter.get("annotation") else None
                 case_root = package / adapter["cases"]
                 relevant = (
                     resolved == base or resolved == package or resolved == group
@@ -115,7 +121,7 @@ def _package_candidates(cases: Path, adapters: list[dict], framework: str | None
             continue
         for group in matching_directories(resolved, group_names(adapter)):
             for package in matching_directories(group, (adapter["package"],)):
-                annotation = package / adapter["annotation"]
+                annotation = package / adapter["annotation"] if adapter.get("annotation") else None
                 case_root = package / adapter["cases"]
                 if case_root.is_dir():
                     candidates.append((adapter, resolved, package, case_root, annotation))
@@ -143,9 +149,7 @@ def discover_layouts(cases: Path, adapters: list[dict], framework: str | None = 
         )
     layouts = []
     for adapter, dataset_base, package, case_root, annotation in candidates:
-        case_dirs = sorted(
-            path for path in case_root.iterdir() if path.is_dir() and not path.name.startswith(".")
-        )
+        case_dirs = nested_directories(case_root, adapter.get("case_depth", 1))
         layouts.append({
             "adapter": adapter["id"],
             "framework": adapter["framework"],
@@ -153,7 +157,7 @@ def discover_layouts(cases: Path, adapters: list[dict], framework: str | None = 
             "cases_root": str(case_root.resolve()),
             "package_root": str(package.resolve()),
             "dataset_base": str(dataset_base.resolve()),
-            "annotation": str(annotation.resolve()),
+            "annotation": str(annotation.resolve()) if annotation is not None else None,
             "case_directories": len(case_dirs),
         })
     return layouts
@@ -232,7 +236,8 @@ def load_manifest_builder():
     return module
 
 
-def build_manifest(layout: dict, cache_root: Path, case_ids: list[str] | None = None) -> dict:
+def build_manifest(layout: dict, cache_root: Path, case_ids: list[str] | None = None,
+                   evidence_root: Path | None = None) -> dict:
     module = load_manifest_builder()
     registry = read_json(
         REPO / "stepwise/skills/v3/gui-trajectory-attribution/references/template-registry.json"
@@ -241,14 +246,17 @@ def build_manifest(layout: dict, cache_root: Path, case_ids: list[str] | None = 
         "mobile": module.build_mobile,
         "agent_s2": module.build_agent_s2,
         "uipath": module.build_uipath,
+        "osworld_mobile": module.build_osworld_mobile,
     }
     builder = builders.get(layout["builder"])
     if builder is None:
         raise ValueError("Unsupported manifest builder: " + str(layout["builder"]))
-    manifest = builder(
-        Path(layout["dataset_base"]), cache_root.resolve(), registry,
-        package_root=Path(layout["package_root"]),
-    )
+    options = {"package_root": Path(layout["package_root"])}
+    if layout["builder"] == "osworld_mobile":
+        if evidence_root is None:
+            raise ValueError("OSWorld manifests require an empty evidence staging directory")
+        options.update(case_ids=case_ids, evidence_root=Path(evidence_root).resolve())
+    manifest = builder(Path(layout["dataset_base"]), cache_root.resolve(), registry, **options)
     return select_manifest_cases(manifest, case_ids)
 
 
@@ -367,8 +375,11 @@ def prepare(args) -> dict:
     _require_empty_output(output)
     inputs = output / "inputs"
     inputs.mkdir(parents=True, exist_ok=True)
+    manifest_options = {}
+    if layout["builder"] == "osworld_mobile":
+        manifest_options["evidence_root"] = output / "evidence"
     manifest = build_manifest(
-        layout, args.cache_root.expanduser().resolve(), args.case_ids,
+        layout, args.cache_root.expanduser().resolve(), args.case_ids, **manifest_options,
     )
     manifest_path = inputs / "prediction_manifest.json"
     bound_manifest_path = inputs / "run_manifest.json"

@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 
 REPO = Path(__file__).resolve().parents[1]
@@ -23,6 +24,8 @@ STEP_IMAGE = re.compile(r"(?P<after>after_)?step_(?P<step>\d+)\.png$")
 AGENT_IMAGE = re.compile(r"(?:screenshot_)?step_(?P<step>\d+)\.png$")
 AGENT_CASE = re.compile(r"^(?P<app>.+)_(?P<test_id>test_\d+)$")
 USER_REQUEST = re.compile(r"### User Request ###\s*(.+?)(?:\n\s*---|\Z)", re.S)
+OSWORLD_TEXT_SUFFIXES = {".json", ".jsonl", ".txt", ".log"}
+OSWORLD_EXCLUDED = {"step_index.json", "input_index.json", "identity.json"}
 
 
 def read_json(path: Path):
@@ -106,9 +109,21 @@ def dataset_package(base: Path, framework: str, package_root: Path | None) -> Pa
         return package_root.resolve()
     adapters = read_json(REPO / "config/datasets/failure_attribution_benchmark.json")["adapters"]
     matches = [adapter for adapter in adapters if adapter["framework"] == framework]
-    if len(matches) != 1:
+    if not matches:
         raise ValueError("Dataset adapter is missing or ambiguous: " + framework)
-    return resolve_dataset_package(base, matches[0])
+    if len(matches) == 1:
+        return resolve_dataset_package(base, matches[0])
+    available = []
+    for adapter in matches:
+        try:
+            package = resolve_dataset_package(base, adapter)
+        except ValueError:
+            continue
+        if (package / adapter["cases"]).is_dir():
+            available.append(package)
+    if len(available) == 1:
+        return available[0]
+    raise ValueError("Dataset adapter is missing or ambiguous: " + framework)
 
 
 def sha256(path: Path) -> str:
@@ -455,6 +470,230 @@ def build_uipath(base: Path, cache_root: Path, registry: dict,
             case_id, identity, case_root, inventory, steps, ordered_sources,
             cache_root, {"mode": "q85_webp_cas", "cache_root": str(cache_root.resolve())},
         ))
+    return {"cases": cases, "image_delivery": {
+        "mode": "q85_webp_cas", "cache_root": str(cache_root.resolve()),
+    }}
+
+
+def osworld_image_roles(attempt: Path) -> dict[str, dict]:
+    """Map each gallery path to all capture aliases declared by step_index.json."""
+    index = read_json(attempt / "step_index.json")
+    grouped: dict[str, dict] = {}
+
+    def add(image: dict, step: int | None) -> None:
+        raw_path = image.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError(f"{attempt.name}: step_index image has no path")
+        relative = raw_path.replace("\\", "/")
+        path = Path(relative)
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"{attempt.name}: non-local image path: {relative}")
+        item = grouped.setdefault(relative, {"path": relative, "roles": []})
+        item["roles"].append({
+            "source": image.get("source"),
+            "step": step if type(step) is int and step > 0 else None,
+            "phase": image.get("phase"),
+        })
+
+    for step_entry in index.get("steps", []):
+        step = step_entry.get("step")
+        if type(step) is not int or step < 1:
+            raise ValueError(f"{attempt.name}: invalid step_index step")
+        for image in step_entry.get("images", []):
+            add(image, step)
+    for image in index.get("other_images", []):
+        step = image.get("step")
+        add(image, step if type(step) is int and step > 0 else None)
+
+    for path in sorted((attempt / "raw/images").glob("*")):
+        if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+        relative = path.relative_to(attempt).as_posix()
+        item = grouped.setdefault(relative, {"path": relative, "roles": []})
+        if not item["roles"]:
+            item["roles"].append({"source": None, "step": None, "phase": "unknown"})
+
+    for relative, item in grouped.items():
+        if not (attempt / relative).is_file():
+            raise ValueError(f"{attempt.name}: step_index references a missing image: {relative}")
+        item["sha256"] = sha256(attempt / relative)
+        item["steps"] = sorted({
+            role["step"] for role in item["roles"] if role.get("step") is not None
+        })
+    return grouped
+
+
+def osworld_case_id(app: str, task_name: str, attempt_name: str) -> str:
+    value = f"{app}_{task_name}"
+    if attempt_name != "attempt_1":
+        value += "_" + attempt_name
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value) is None:
+        raise ValueError(f"OSWorld case ID is not portable: {value}")
+    return value
+
+
+def osworld_attempts(cases_root: Path) -> list[tuple[str, Path]]:
+    attempts = []
+    for attempt in sorted(cases_root.glob("*/*/attempt_*")):
+        if not attempt.is_dir() or attempt.name.startswith("."):
+            continue
+        relative = attempt.relative_to(cases_root)
+        if len(relative.parts) != 3:
+            continue
+        app, task_name, attempt_name = relative.parts
+        attempts.append((osworld_case_id(app, task_name, attempt_name), attempt))
+    if not attempts:
+        raise ValueError(f"{cases_root}: no OSWorld attempt directories")
+    case_ids = [case_id for case_id, _ in attempts]
+    if len(set(case_ids)) != len(case_ids):
+        raise ValueError(f"{cases_root}: duplicate OSWorld case IDs")
+    return attempts
+
+
+def stage_osworld_attempt(attempt: Path, destination: Path) -> None:
+    if destination.exists() and any(destination.iterdir()):
+        raise ValueError(f"OSWorld evidence destination is not empty: {destination}")
+    destination.mkdir(parents=True, exist_ok=True)
+    for source in sorted(attempt.rglob("*")):
+        if not source.is_file():
+            continue
+        relative = source.relative_to(attempt).as_posix()
+        if relative in OSWORLD_EXCLUDED:
+            continue
+        if source.suffix.lower() not in IMAGE_SUFFIXES | OSWORLD_TEXT_SUFFIXES:
+            continue
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
+
+def build_osworld_mobile(base: Path, cache_root: Path, registry: dict,
+                         *, package_root: Path | None = None,
+                         case_ids: list[str] | None = None,
+                         evidence_root: Path | None = None) -> dict:
+    base = Path(base).resolve()
+    package = dataset_package(base, "mobile_agent_v3", package_root)
+    cases_root = package / "cases"
+    if evidence_root is None:
+        raise ValueError("OSWorld builds require an evidence staging directory")
+    evidence_root = Path(evidence_root).resolve()
+    requested = set(case_ids) if case_ids is not None else None
+    cases = []
+    for case_id, attempt in osworld_attempts(cases_root):
+        if requested is not None and case_id not in requested:
+            continue
+        task_id = attempt.parent.relative_to(cases_root).as_posix()
+        instruction = read_json(attempt / "instruction.json")
+        if instruction.get("task_id") != task_id:
+            raise ValueError(f"{case_id}: instruction task_id differs from its path")
+        text = instruction.get("instruction")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"{case_id}: empty instruction")
+
+        roles = osworld_image_roles(attempt)
+        destination = evidence_root / case_id
+        stage_osworld_attempt(attempt, destination)
+        role_record = {
+            "schema": "osworld-image-role-map-v1",
+            "meaning": (
+                "Rows are supplied capture aliases from step_index.json. Open the gallery source at "
+                "`path`; `source`, `step`, and `phase` record the original capture semantics and do "
+                "not establish task success."
+            ),
+            "images": [roles[path] for path in sorted(roles)],
+        }
+        role_path = destination / "metadata" / "image_role_map.json"
+        role_path.parent.mkdir(parents=True, exist_ok=True)
+        role_path.write_text(
+            json.dumps(role_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+        )
+
+        module_dirs = sorted(
+            path for path in (destination / "raw/modules").glob("step_*")
+            if path.is_dir() and path.name.split("_", 1)[1].isdigit()
+        )
+        steps = contiguous(
+            [int(path.name.split("_", 1)[1]) for path in module_dirs], case_id,
+        )
+        index_steps = sorted({
+            item["step"] for item in read_json(attempt / "step_index.json").get("steps", [])
+            if type(item.get("step")) is int
+        })
+        if index_steps != steps:
+            raise ValueError(f"{case_id}: step_index and module step logs differ")
+
+        inventory = []
+        for path, item in sorted(roles.items()):
+            entry = {
+                "source": path,
+                "kind": "image",
+                "sha256": item["sha256"],
+                "step": item["steps"][0] if len(item["steps"]) == 1 else None,
+                "phases": sorted({
+                    role.get("phase") for role in item["roles"] if role.get("phase")
+                }),
+            }
+            if len(item["steps"]) > 1:
+                entry["steps"] = item["steps"]
+            phases = entry["phases"]
+            if len(phases) == 1:
+                entry["phase"] = phases[0]
+            inventory.append(entry)
+        inventory.append({
+            "source": "metadata/image_role_map.json",
+            "kind": "metadata",
+            "sha256": sha256(role_path),
+            "step": None,
+        })
+
+        for path in sorted(destination.rglob("*")):
+            if not path.is_file() or path == role_path:
+                continue
+            relative = path.relative_to(destination).as_posix()
+            if relative in roles or relative in OSWORLD_EXCLUDED:
+                continue
+            if path.suffix.lower() not in OSWORLD_TEXT_SUFFIXES:
+                continue
+            step = None
+            parts = Path(relative).parts
+            if len(parts) >= 4 and parts[:2] == ("raw", "modules") and parts[2].startswith("step_"):
+                suffix = parts[2].split("_", 1)[1]
+                step = int(suffix) if suffix.isdigit() else None
+            inventory.append({
+                "source": relative,
+                "kind": "metadata" if relative == "instruction.json" else "log",
+                "sha256": sha256(path),
+                "step": step,
+            })
+
+        ordered_images = sorted(
+            roles,
+            key=lambda path: (
+                min(roles[path]["steps"]) if roles[path]["steps"] else -1,
+                sorted({(role.get("phase") or "") for role in roles[path]["roles"]}),
+                path,
+            ),
+        )
+        try:
+            dataset_suffix = (
+                f"{base.parent.name}/{base.name}/{package.relative_to(base).as_posix()}"
+            )
+        except ValueError:
+            dataset_suffix = package.name
+        adapter_version = "osworld-" + re.sub(
+            r"[^a-z0-9]+", "-", package.name.lower(),
+        ).strip("-") + "-cases-v1"
+        identity = template_identity(
+            registry, "mobile_agent_v3", case_id, "mobile_agent_v3",
+            dataset_suffix,
+            task_id, text.strip(), attempt.name, adapter_version,
+        )
+        cases.append(finalize_case(
+            case_id, identity, destination, inventory, steps, ordered_images,
+            cache_root, {"mode": "q85_webp_cas", "cache_root": str(cache_root.resolve())},
+        ))
+    if not cases:
+        raise ValueError("Requested OSWorld cases are absent: " + ", ".join(sorted(requested or [])))
     return {"cases": cases, "image_delivery": {
         "mode": "q85_webp_cas", "cache_root": str(cache_root.resolve()),
     }}

@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from PIL import Image
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -104,6 +106,91 @@ class BootstrapTests(unittest.TestCase):
         self.package("ui_path", "gpt5.6", "cases/unipath_130", "annotations/UniPath_完整标注.json")
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             self.bootstrap.detect_layout(self.root / "benchmark", self.adapters)
+
+    def test_detects_osworld_attempt_layout_without_annotations(self):
+        package = (
+            self.root / "benchmark/OSWorld1.0/Mobile_Agent_v3/qwen3.7-plus"
+        )
+        for app, task in (("chrome", "030eeff7-b492-4218-b312-701ec99ee0cc"),
+                          ("os", "37887e8c-da15-4192-923c-08fa390a176d")):
+            (package / "cases" / app / task / "attempt_1").mkdir(parents=True)
+        layout = self.bootstrap.detect_layout(package / "cases", self.adapters)
+        self.assertEqual(layout["adapter"], "osworld_qwen37_mobile")
+        self.assertEqual(layout["framework"], "mobile_agent_v3")
+        self.assertEqual(layout["builder"], "osworld_mobile")
+        self.assertEqual(layout["case_directories"], 2)
+        self.assertIsNone(layout["annotation"])
+
+    def test_osworld_builder_mirrors_only_selected_attempts(self):
+        base = self.root / "benchmark/OSWorld1.0"
+        package = base / "Mobile_Agent_v3/qwen3.7-plus"
+        cases_root = package / "cases"
+
+        def attempt(app: str, task: str) -> Path:
+            root = cases_root / app / task / "attempt_1"
+            (root / "raw/images").mkdir(parents=True)
+            (root / "raw/modules/step_001").mkdir(parents=True)
+            (root / "raw/modules/step_002").mkdir(parents=True)
+            for name, color in (("a", "red"), ("b", "green"), ("c", "blue")):
+                Image.new("RGB", (8, 6), color).save(root / f"raw/images/{name}.png")
+            relative = f"{app}/{task}"
+            (root / "instruction.json").write_text(json.dumps({
+                "task_id": relative, "instruction": "Do the synthetic task",
+            }), encoding="utf-8")
+            def image(name: str, step: int | None, phase: str) -> dict:
+                return {
+                    "path": f"raw/images/{name}.png", "source": f"{name}.png",
+                    "step": step, "phase": phase,
+                }
+            (root / "step_index.json").write_text(json.dumps({
+                "steps": [
+                    {"step": 1, "images": [image("a", 1, "observation"),
+                                            image("b", 1, "after")]},
+                    {"step": 2, "images": [image("a", 2, "observation")]},
+                ],
+                "other_images": [image("c", 0, "initial")],
+            }), encoding="utf-8")
+            for step in (1, 2):
+                for name in (("manager", "operator", "grounding", "reflector")
+                             if step == 1 else ("manager", "operator")):
+                    (root / f"raw/modules/step_{step:03d}/{name}.json").write_text(
+                        json.dumps({"step": step, "module": name}), encoding="utf-8",
+                    )
+            for name in ("traj.jsonl", "action_events.jsonl", "module_events.jsonl",
+                         "runtime_events.jsonl", "api_events.jsonl"):
+                (root / name).write_text('{"synthetic": true}\n', encoding="utf-8")
+            return root
+
+        selected = attempt("chrome", "030eeff7-b492-4218-b312-701ec99ee0cc")
+        attempt("os", "37887e8c-da15-4192-923c-08fa390a176d")
+        builder = self.bootstrap.load_manifest_builder()
+        registry = self.bootstrap.read_json(
+            ROOT / "stepwise/skills/v3/gui-trajectory-attribution/references/template-registry.json"
+        )
+        evidence = self.root / "prepared/evidence"
+        manifest = builder.build_osworld_mobile(
+            base, self.root / "cache", registry, package_root=package,
+            case_ids=["chrome_030eeff7-b492-4218-b312-701ec99ee0cc"],
+            evidence_root=evidence,
+        )
+        self.assertEqual(len(manifest["cases"]), 1)
+        case = manifest["cases"][0]
+        self.assertEqual(case["available_steps"], [1, 2])
+        self.assertEqual(case["image_count"], 3)
+        self.assertEqual(case["identity"]["task_id"],
+                         "chrome/030eeff7-b492-4218-b312-701ec99ee0cc")
+        self.assertTrue(case["identity"]["dataset"].endswith(
+            "OSWorld1.0/Mobile_Agent_v3/qwen3.7-plus"
+        ), case["identity"]["dataset"])
+        sources = {entry["source"]: entry for entry in case["inventory"]}
+        self.assertNotIn("step_index.json", sources)
+        self.assertNotIn("input_index.json", sources)
+        self.assertEqual(sources["raw/images/a.png"]["steps"], [1, 2])
+        self.assertIsNone(sources["raw/images/a.png"]["step"])
+        self.assertEqual(sources["raw/modules/step_001/manager.json"]["step"], 1)
+        self.assertFalse((selected / "metadata/image_role_map.json").exists())
+        self.assertTrue((evidence / case["case_id"] / "metadata/image_role_map.json").is_file())
+        self.assertEqual([path.name for path in evidence.iterdir()], [case["case_id"]])
 
     def test_actual_directory_names_and_package_case_are_preserved(self):
         packages = [

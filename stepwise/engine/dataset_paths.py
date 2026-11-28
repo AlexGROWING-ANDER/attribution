@@ -24,6 +24,22 @@ def matching_directories(parent: Path, names: Iterable[str]) -> list[Path]:
     )
 
 
+def nested_directories(root: Path, depth: int) -> list[Path]:
+    """Return visible directories exactly ``depth`` levels below ``root``."""
+    if type(depth) is not int or depth < 1:
+        raise ValueError("Directory depth must be a positive integer")
+    current = [Path(root)]
+    for _ in range(depth):
+        current = sorted(
+            child
+            for parent in current
+            if parent.is_dir()
+            for child in parent.iterdir()
+            if child.is_dir() and not child.name.startswith(".")
+        )
+    return current
+
+
 def resolve_dataset_package(base: Path, adapter: dict) -> Path:
     candidates = {
         package.resolve()

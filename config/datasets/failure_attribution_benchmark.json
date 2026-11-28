@@ -28,6 +28,26 @@
       "cases": "cases/unipath_130",
       "annotation": "annotations/UniPath_完整标注.json",
       "builder": "uipath"
+    },
+    {
+      "id": "osworld_qwen37_mobile",
+      "framework": "mobile_agent_v3",
+      "group": "Mobile_Agent_v3",
+      "package": "qwen3.7-plus",
+      "cases": "cases",
+      "case_depth": 3,
+      "annotation": null,
+      "builder": "osworld_mobile"
+    },
+    {
+      "id": "osworld_gpt56sol_mobile",
+      "framework": "mobile_agent_v3",
+      "group": "Mobile_Agent_v3",
+      "package": "gpt-5.6-sol",
+      "cases": "cases",
+      "case_depth": 3,
+      "annotation": null,
+      "builder": "osworld_mobile"
     }
   ]
 }
