@@ -25,7 +25,10 @@ AGENT_IMAGE = re.compile(r"(?:screenshot_)?step_(?P<step>\d+)\.png$")
 AGENT_CASE = re.compile(r"^(?P<app>.+)_(?P<test_id>test_\d+)$")
 USER_REQUEST = re.compile(r"### User Request ###\s*(.+?)(?:\n\s*---|\Z)", re.S)
 OSWORLD_TEXT_SUFFIXES = {".json", ".jsonl", ".txt", ".log"}
-OSWORLD_EXCLUDED = {"step_index.json", "input_index.json", "identity.json"}
+OSWORLD_EXCLUDED = {
+    "step_index.json", "input_index.json", "identity.json",
+    "task_result.json", "score.json", "result.txt",
+}
 OSWORLD_STEP_DIR = re.compile(r"step_(?P<step>\d+)$")
 OSWORLD_MODULE_LOG = re.compile(r"step_(?P<step>\d+)_.+\.json$")
 

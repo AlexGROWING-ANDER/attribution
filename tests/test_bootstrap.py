@@ -221,6 +221,60 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue((evidence / case["case_id"] / "metadata/image_role_map.json").is_file())
         self.assertEqual([path.name for path in evidence.iterdir()], [case["case_id"]])
 
+    def test_osworld_builder_excludes_task_outcome_and_score_files(self):
+        base = self.root / "benchmark/OSWorld1.0"
+        package = base / "Mobile_Agent_v3/gpt-5.6-sol"
+        root = package / "cases/chrome/task_a/attempt_1"
+        (root / "raw/images").mkdir(parents=True)
+        (root / "raw/modules/step_001").mkdir(parents=True)
+        Image.new("RGB", (8, 6), "red").save(root / "raw/images/a.png")
+        (root / "instruction.json").write_text(json.dumps({
+            "task_id": "chrome/task_a", "instruction": "Do the task",
+        }), encoding="utf-8")
+        (root / "step_index.json").write_text(json.dumps({
+            "task_id": "chrome/task_a", "attempt": "attempt_1",
+            "steps": [{
+                "step": 1,
+                "modules": {"manager": [{
+                    "path": "raw/modules/step_001/manager.json",
+                    "source": "step_1/manager.json",
+                }]},
+                "images": [{"path": "raw/images/a.png", "source": "a.png",
+                            "step": 1, "phase": "observation"}],
+            }],
+        }), encoding="utf-8")
+        (root / "raw/modules/step_001/manager.json").write_text(
+            json.dumps({"step": 1, "module": "manager"}), encoding="utf-8",
+        )
+        (root / "traj.jsonl").write_text('{"synthetic": true}\n', encoding="utf-8")
+        (root / "task_result.json").write_text(json.dumps({
+            "success": True, "score": 1.0, "human_verified": False,
+            "agent_done": True, "termination_reason": None,
+        }), encoding="utf-8")
+        (root / "score.json").write_text('{"score": 1.0}\n', encoding="utf-8")
+        (root / "result.txt").write_text("1.0\n", encoding="utf-8")
+        (package / "manifest.json").write_text(json.dumps({
+            "cases": [{
+                "task_id": "chrome/task_a", "attempt": "attempt_1",
+                "path": root.relative_to(package).as_posix(), "state": "ready",
+            }],
+        }), encoding="utf-8")
+        builder = self.bootstrap.load_manifest_builder()
+        registry = self.bootstrap.read_json(
+            ROOT / "stepwise/skills/v3/gui-trajectory-attribution/references/template-registry.json"
+        )
+        evidence = self.root / "prepared/evidence"
+        manifest = builder.build_osworld_mobile(
+            base, self.root / "cache", registry, package_root=package,
+            evidence_root=evidence,
+        )
+        self.assertEqual(len(manifest["cases"]), 1)
+        case = manifest["cases"][0]
+        sources = {entry["source"] for entry in case["inventory"]}
+        for name in ("task_result.json", "score.json", "result.txt"):
+            self.assertNotIn(name, sources)
+            self.assertFalse((evidence / case["case_id"] / name).exists())
+
     def test_osworld_manifest_accepts_mixed_attempt_names(self):
         base = self.root / "benchmark/OSWorld1.0"
         package = base / "Mobile_Agent_v3/gpt-5.6-sol"
