@@ -48,6 +48,26 @@
       "case_depth": 3,
       "annotation": null,
       "builder": "osworld_mobile"
+    },
+    {
+      "id": "osworld_gpt56sol_mobile_v1dir",
+      "framework": "mobile_agent_v3",
+      "group": "gui_failure_attribution",
+      "package": "OSWorld-v1_Mobile-Agent-v3_gpt-5.6-sol_361",
+      "cases": "cases",
+      "case_depth": 3,
+      "annotation": null,
+      "builder": "osworld_mobile"
+    },
+    {
+      "id": "osworld_qwen37_mobile_v1dir",
+      "framework": "mobile_agent_v3",
+      "group": "gui_failure_attribution",
+      "package": "OSWorld-v1_Mobile-Agent-v3_qwen3.7-plus_361",
+      "cases": "cases",
+      "case_depth": 3,
+      "annotation": null,
+      "builder": "osworld_mobile"
     }
   ]
 }
