@@ -7,11 +7,14 @@ cases or guesses missing dataset metadata.
 from __future__ import annotations
 
 import argparse
+import csv
+import difflib
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,6 +30,8 @@ MANIFEST_BUILDER = REPO / "data/build_benchmark_manifests.py"
 RUN_CASE = REPO / "stepwise/run_case.py"
 RUN_BATCH = REPO / "stepwise/run_batch.py"
 SCHEMA = "attribution-bootstrap-v1"
+ORACLE_SCHEMA = "attribution-oracle-binding-v1"
+ORACLE_FUZZY_THRESHOLD = 0.75
 
 
 def read_json(path: Path) -> dict:
@@ -227,6 +232,246 @@ def select_manifest_cases(manifest: dict, case_ids: list[str] | None) -> dict:
     return result
 
 
+def _normalized_oracle_text(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    for character in '“”"「」‘’':
+        value = value.replace(character, "")
+    return re.sub(r"\s+", "", value)
+
+
+def _canonical_json(value) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _digest_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _oracle_entries(value) -> list[dict]:
+    if isinstance(value, dict) and isinstance(value.get("tasks"), list):
+        items = value["tasks"]
+    elif isinstance(value, list):
+        items = value
+    elif isinstance(value, dict) and any(
+        key in value for key in ("task_id", "intent", "oracle_final", "checkpoints")
+    ):
+        items = [value]
+    elif isinstance(value, dict) and value and all(isinstance(item, dict) for item in value.values()):
+        items = list(value.values())
+    else:
+        raise ValueError("Oracle JSON must contain a task list, task object, or task mapping")
+    entries = []
+    for position, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            raise ValueError(f"Oracle task {position} is not an object")
+        if not any(
+            isinstance(item.get(key), str) and item.get(key).strip()
+            for key in ("task_id", "intent")
+        ):
+            raise ValueError(f"Oracle task {position} has neither task_id nor intent")
+        entries.append(item)
+    if not entries:
+        raise ValueError("Oracle JSON contains no tasks")
+    identifiers = [
+        entry["task_id"] for entry in entries
+        if isinstance(entry.get("task_id"), str) and entry["task_id"]
+    ]
+    if len(identifiers) != len(set(identifiers)):
+        raise ValueError("Oracle JSON contains duplicate task_id values")
+    return entries
+
+
+def load_oracle(path: Path) -> tuple[list[dict], str]:
+    path = Path(path).expanduser().resolve()
+    if not path.is_file():
+        raise ValueError("Oracle JSON path is not a file: " + str(path))
+    payload = path.read_bytes()
+    try:
+        value = json.loads(payload.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Oracle JSON is not valid UTF-8 JSON: " + str(path)) from exc
+    return _oracle_entries(value), hashlib.sha256(payload).hexdigest()
+
+
+def _case_ordinal(case: dict) -> int | None:
+    identity = case.get("identity") if isinstance(case.get("identity"), dict) else {}
+    for value in (case.get("case_id"), identity.get("task_id"), identity.get("id")):
+        if isinstance(value, str):
+            match = re.match(r"^(?:case|unipath)_(\d+)(?:_|$)", value)
+            if match:
+                return int(match.group(1))
+            match = re.search(r"(\d+)$", value)
+            if match:
+                return int(match.group(1))
+    return None
+
+
+def _case_intent(case: dict) -> str:
+    identity = case.get("identity") if isinstance(case.get("identity"), dict) else {}
+    value = identity.get("instruction")
+    return value if isinstance(value, str) else ""
+
+
+def _oracle_candidates(case: dict, entries: list[dict], entry_texts: list[str],
+                       case_text: str) -> tuple[list[int], str]:
+    identity = case.get("identity") if isinstance(case.get("identity"), dict) else {}
+    task_ids = {
+        value for value in (
+            case.get("case_id"), identity.get("task_id"), identity.get("id"),
+        ) if isinstance(value, str) and value
+    }
+    candidates = [
+        index for index, entry in enumerate(entries)
+        if entry.get("task_id") in task_ids
+    ]
+    if candidates:
+        return candidates, "task_id"
+    identity_task_id = identity.get("task_id")
+    authoritative = (
+        isinstance(identity_task_id, str) and bool(identity_task_id.strip())
+        and ("::" in identity_task_id or "/" in identity_task_id)
+    )
+    if authoritative:
+        return [], "task_id_missing"
+    if not case_text:
+        return [], "none"
+    candidates = [index for index, text in enumerate(entry_texts) if text == case_text]
+    if candidates:
+        return candidates, "intent"
+    best = 0.0
+    best_candidates = []
+    for index, text in enumerate(entry_texts):
+        if not text:
+            continue
+        ratio = difflib.SequenceMatcher(None, case_text, text).ratio()
+        if ratio > best:
+            best, best_candidates = ratio, [index]
+        elif ratio == best:
+            best_candidates.append(index)
+    if best >= ORACLE_FUZZY_THRESHOLD:
+        return best_candidates, "fuzzy_intent"
+    return [], "none"
+
+
+def bind_oracle_to_cases(cases: list[dict], entries: list[dict], source: Path,
+                         source_sha256: str) -> dict:
+    source = Path(source).expanduser().resolve()
+    entry_texts = [_normalized_oracle_text(entry.get("intent", "")) for entry in entries]
+    case_texts = [_normalized_oracle_text(_case_intent(case)) for case in cases]
+    groups: dict[str, list[int]] = {}
+    for index, text in enumerate(case_texts):
+        if text:
+            groups.setdefault(text, []).append(index)
+    ranks = {}
+    for indexes in groups.values():
+        ordered = sorted(indexes, key=lambda index: (_case_ordinal(cases[index]) or 0, index))
+        for rank, index in enumerate(ordered, 1):
+            ranks[index] = rank
+    used: dict[int, str] = {}
+    matched = []
+    unmatched_cases = []
+    for index, case in enumerate(cases):
+        candidates, method = _oracle_candidates(case, entries, entry_texts, case_texts[index])
+        if len(candidates) > 1:
+            ordinal = _case_ordinal(case)
+            exact = [item for item in candidates if ordinal is not None and item + 1 == ordinal]
+            if len(exact) == 1:
+                candidates = exact
+                method += "+ordinal"
+            else:
+                rank = ranks.get(index)
+                if rank is not None and 1 <= rank <= len(candidates):
+                    candidates = [candidates[rank - 1]]
+                    method += "+intent_order"
+        if not candidates:
+            ordinal = _case_ordinal(case)
+            if not case_texts[index] and ordinal is not None and 1 <= ordinal <= len(entries):
+                candidates = [ordinal - 1]
+                method = "ordinal"
+        if not candidates:
+            unmatched_cases.append({
+                "case_id": case.get("case_id"),
+                "case_number": _case_ordinal(case),
+                "task_id": "",
+                "app": "",
+                "match_method": "",
+                "status": "case_only",
+            })
+            continue
+        if len(candidates) != 1:
+            raise ValueError(
+                "Oracle JSON cannot be matched uniquely to case "
+                + str(case.get("case_id"))
+                + "; provide a task_id or a unique instruction"
+            )
+        entry_index = candidates[0]
+        entry = entries[entry_index]
+        task_id = entry.get("task_id") or f"oracle_task_{entry_index + 1}"
+        if entry_index in used:
+            raise ValueError(
+                "Oracle task " + str(task_id) + " matched multiple cases: "
+                + used[entry_index] + ", " + str(case.get("case_id"))
+            )
+        used[entry_index] = str(case.get("case_id"))
+        entry_sha256 = _digest_text(_canonical_json(entry))
+        case["oracle"] = {
+            "schema": ORACLE_SCHEMA,
+            "source": str(source),
+            "source_sha256": source_sha256,
+            "task_id": task_id,
+            "entry_sha256": entry_sha256,
+            "match_method": method,
+            "entry": entry,
+        }
+        matched.append({
+            "case_id": case.get("case_id"),
+            "case_number": _case_ordinal(case),
+            "task_id": task_id,
+            "app": entry.get("app", ""),
+            "match_method": method,
+            "status": "matched",
+            "entry_sha256": entry_sha256,
+        })
+    unmatched = [
+        {"case_id": "", "case_number": "", "task_id": entry.get("task_id") or f"oracle_task_{index + 1}",
+         "app": entry.get("app", ""), "match_method": "", "status": "oracle_only",
+         "ordinal": index + 1}
+        for index, entry in enumerate(entries) if index not in used
+    ]
+    return {
+        "schema": "oracle-binding-summary-v1",
+        "source": str(source),
+        "source_sha256": source_sha256,
+        "tasks": len(entries),
+        "matched_cases": len(matched),
+        "unmatched_case_count": len(unmatched_cases),
+        "matched": matched,
+        "unmatched_cases": unmatched_cases,
+        "unmatched_tasks": unmatched,
+    }
+
+
+def write_oracle_mapping(path: Path, summary: dict) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = (list(summary.get("matched", [])) + list(summary.get("unmatched_cases", []))
+            + list(summary.get("unmatched_tasks", [])))
+    fields = ["case", "case_number", "task_id", "app", "match_method", "status"]
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({
+                "case": row.get("case_id", ""),
+                "case_number": row.get("case_number", ""),
+                "task_id": row.get("task_id", ""),
+                "app": row.get("app", ""),
+                "match_method": row.get("match_method", ""),
+                "status": row.get("status", ""),
+            })
+
+
 def load_manifest_builder():
     spec = importlib.util.spec_from_file_location("bootstrap_manifest_builder", MANIFEST_BUILDER)
     if spec is None or spec.loader is None:
@@ -381,6 +626,15 @@ def prepare(args) -> dict:
     manifest = build_manifest(
         layout, args.cache_root.expanduser().resolve(), args.case_ids, **manifest_options,
     )
+    oracle_path = getattr(args, "oracle", None)
+    oracle_summary = None
+    if oracle_path is not None:
+        entries, oracle_sha256 = load_oracle(oracle_path)
+        oracle_summary = bind_oracle_to_cases(
+            manifest["cases"], entries, oracle_path, oracle_sha256,
+        )
+        write_json(inputs / "oracle_binding.json", oracle_summary)
+        write_oracle_mapping(inputs / "oracle_mapping.csv", oracle_summary)
     manifest_path = inputs / "prediction_manifest.json"
     bound_manifest_path = inputs / "run_manifest.json"
     write_json(manifest_path, manifest)
@@ -406,6 +660,7 @@ def prepare(args) -> dict:
             "cases": str(args.cases.expanduser().resolve()),
             "code": str(args.code.expanduser().resolve()) if args.code else None,
             "code_root": str(code) if code else None,
+            "oracle": str(Path(oracle_path).expanduser().resolve()) if oracle_path else None,
             "case_scope": cases,
         },
         "layout": layout,
@@ -421,13 +676,14 @@ def prepare(args) -> dict:
             "mode": architecture.get("mode"),
             "repo_revision": architecture.get("repo_revision"),
         },
+        "oracle": oracle_summary,
         "options": {
             "jobs": args.jobs,
             "wall_seconds": args.wall,
             "execution_backend": "flux_native",
         },
         "notes": [
-            "The manifest contains evidence and image references, not human GT.",
+            "The manifest contains evidence, image references, and only an optional caller-supplied oracle task reference; it contains no human scoring GT or prior predictions.",
             "The architecture is a frozen framework-understanding input, not attempt evidence.",
             "A prepared session can be resumed only by using the same manifest digest.",
         ],
@@ -526,6 +782,11 @@ def parser() -> argparse.ArgumentParser:
     prepare_parser.add_argument("--revision")
     prepare_parser.add_argument("--source-root", dest="source_roots", action="append")
     prepare_parser.add_argument("--cache-root", type=Path, default=DEFAULT_CACHE)
+    prepare_parser.add_argument(
+        "--oracle", type=Path,
+        help="Optional oracle JSON with task_id/intent and expected checkpoints; "
+             "bound to each selected case and staged as model-visible reference input",
+    )
     prepare_parser.add_argument("--case-id", dest="case_ids", action="append")
     prepare_parser.add_argument("--preflight", action="store_true")
     prepare_parser.add_argument("--jobs", type=int, choices=range(1, 6), default=1)

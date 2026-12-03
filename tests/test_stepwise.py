@@ -87,7 +87,7 @@ class ReleaseTests(unittest.TestCase):
     def test_frozen_skill_hashes(self):
         base = ROOT / "stepwise/skills/v3"
         manifest = run_case.read_json(base / "manifest.json")
-        self.assertEqual(manifest["skill_version"], "0.16.0")
+        self.assertEqual(manifest["skill_version"], "0.16.1")
         for relative, expected in manifest["files"].items():
             self.assertEqual(run_case.sha256(base / "gui-trajectory-attribution" / relative), expected)
 
@@ -895,6 +895,11 @@ class InputTests(unittest.TestCase):
     def test_template_mismatch_is_rejected(self):
         self.case["identity"]["template_sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "template identity"):
+            self.load()
+
+    def test_invalid_oracle_binding_is_rejected(self):
+        self.case["oracle"] = {"schema": "bad-oracle-schema"}
+        with self.assertRaisesRegex(ValueError, "oracle binding"):
             self.load()
 
     def test_noncanonical_source_id_is_rejected(self):

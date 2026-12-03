@@ -1,6 +1,7 @@
 """Offline tests for the two-path attribution bootstrap layer."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import importlib.util
 import json
@@ -552,6 +553,137 @@ class BootstrapTests(unittest.TestCase):
         manifest.write_text('{"cases": [1]}\n', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "changed"):
             self.bootstrap.run_prepared(args)
+
+    def test_oracle_matching_uses_task_id_then_unique_intent_then_ordinal(self):
+        entries = [
+            {"task_id": "com.a::test_1", "intent": "same intent"},
+            {"task_id": "com.b::test_1", "intent": "same intent"},
+            {"task_id": "com.c::test_1", "intent": "same intent"},
+            {"task_id": "com.x::test_9", "intent": "搜索公园，查看3篇相关的笔记并点赞收藏，给其中一篇发表内容为好看的评论"},
+        ]
+        cases = [
+            {"case_id": "case_001", "identity": {"id": "case_001", "task_id": "com.b::test_1", "instruction": "same intent"}},
+            {"case_id": "case_003", "identity": {"id": "case_003", "task_id": "case_003", "instruction": "same intent"}},
+            {"case_id": "case_104", "identity": {"id": "case_104", "task_id": "case_104", "instruction": "搜索公园，查看3篇相关的笔记并点赞收藏，为其中一篇评论好“好看”"}},
+        ]
+        summary = self.bootstrap.bind_oracle_to_cases(
+            cases, entries, self.root / "oracle.json", "0" * 64,
+        )
+        self.assertEqual(cases[0]["oracle"]["task_id"], "com.b::test_1")
+        self.assertEqual(cases[1]["oracle"]["task_id"], "com.c::test_1")
+        self.assertEqual(cases[2]["oracle"]["task_id"], "com.x::test_9")
+        self.assertEqual(summary["matched_cases"], 3)
+        self.assertEqual(summary["unmatched_tasks"][0]["task_id"], "com.a::test_1")
+
+    def test_oracle_case_ordinal_uses_case_or_unipath_prefix(self):
+        self.assertEqual(self.bootstrap._case_ordinal({
+            "case_id": "unipath_059_com.baidu.BaiduMap_test_3_e0a67a48e0a0",
+            "identity": {},
+        }), 59)
+        self.assertEqual(self.bootstrap._case_ordinal({"case_id": "case_007", "identity": {}}), 7)
+        self.assertEqual(self.bootstrap._case_ordinal({
+            "case_id": "synthetic", "identity": {"task_id": "com.a::test_10"},
+        }), 10)
+
+    def test_oracle_unmatched_instruction_is_recorded_without_ordinal_fallback(self):
+        entries = [{"task_id": "com.a::test_1", "intent": "one instruction"}]
+        cases = [{"case_id": "case_009", "identity": {
+            "id": "case_009", "task_id": "case_009",
+            "instruction": "a completely different instruction",
+        }}]
+        summary = self.bootstrap.bind_oracle_to_cases(
+            cases, entries, self.root / "oracle.json", "0" * 64,
+        )
+        self.assertNotIn("oracle", cases[0])
+        self.assertEqual(summary["unmatched_case_count"], 1)
+        self.assertEqual(summary["unmatched_cases"][0]["case_id"], "case_009")
+        self.assertEqual(summary["unmatched_cases"][0]["status"], "case_only")
+        self.assertEqual(summary["unmatched_tasks"][0]["status"], "oracle_only")
+
+    def test_oracle_missing_explicit_task_id_does_not_steal_duplicate_intent(self):
+        entries = [{"task_id": "com.b::test_1", "intent": "same intent"}]
+        cases = [
+            {"case_id": "case_a", "identity": {
+                "id": "case_a", "task_id": "com.a::test_1", "instruction": "same intent",
+            }},
+            {"case_id": "case_b", "identity": {
+                "id": "case_b", "task_id": "com.b::test_1", "instruction": "same intent",
+            }},
+        ]
+        summary = self.bootstrap.bind_oracle_to_cases(
+            cases, entries, self.root / "oracle.json", "0" * 64,
+        )
+        self.assertNotIn("oracle", cases[0])
+        self.assertEqual(cases[1]["oracle"]["task_id"], "com.b::test_1")
+        self.assertEqual(summary["unmatched_cases"][0]["case_id"], "case_a")
+
+    def test_oracle_duplicate_assignment_is_rejected(self):
+        entries = [{"task_id": "com.a::test_1", "intent": "same"}]
+        cases = [
+            {"case_id": "case_001", "identity": {"id": "case_001", "task_id": "com.a::test_1", "instruction": "same"}},
+            {"case_id": "case_002", "identity": {"id": "case_002", "task_id": "com.a::test_1", "instruction": "same"}},
+        ]
+        with self.assertRaisesRegex(ValueError, "matched multiple cases"):
+            self.bootstrap.bind_oracle_to_cases(
+                cases, entries, self.root / "oracle.json", "0" * 64,
+            )
+
+    def test_prepare_binds_optional_oracle_into_manifest(self):
+        mobile = self.package(
+            "mobile_Agent_v3", "gpt5.6", "cases/converted_121cases",
+            "annotations/mobileagent_121/映射表.csv",
+        )
+        repository = self.root / "codes/Mobile-Agent-v3"
+        (repository / "mobile_v3").mkdir(parents=True)
+        output = self.root / "prepared-oracle"
+        oracle = self.root / "oracle.json"
+        oracle.write_text(json.dumps({"tasks": [{
+            "task_id": "task::1", "intent": "Inspect synthetic case",
+            "oracle_final": "Fixture inspected", "checkpoints": [{"id": "C1"}],
+        }]}), encoding="utf-8")
+        manifest = {
+            "cases": [{"case_id": "case_001", "identity": {
+                "id": "case_001", "framework": "mobile_agent_v3",
+                "task_id": "task::1", "instruction": "Inspect synthetic case",
+            }}],
+            "image_delivery": {"mode": "synthetic", "cache_root": str(self.root / "cache")},
+        }
+
+        def fake_architecture(manifest_path, manifest_out, architecture_out, framework, **kwargs):
+            value = self.bootstrap.read_json(manifest_path)
+            value["framework_architecture"] = {"framework": framework, "artifact_root": "../architecture"}
+            self.bootstrap.write_json(manifest_out, value)
+            return {"bindings": value["framework_architecture"], "mode": "generated", "repo_revision": "synthetic"}
+
+        args = SimpleNamespace(
+            cases=mobile / "cases/converted_121cases", code=self.root / "codes",
+            out=output, framework=None, adapters=None, cache_root=self.root / "cache",
+            case_ids=["case_001"], mode=None, pack=None, manual_overview=None,
+            revision=None, source_roots=None, preflight=False, env_file=None,
+            jobs=1, wall=3600, oracle=oracle,
+        )
+
+        def fake_manifest(layout, cache_root, case_ids=None):
+            return self.bootstrap.select_manifest_cases(manifest, case_ids)
+
+        with patch.object(self.bootstrap, "build_manifest", side_effect=fake_manifest), \
+                patch.object(self.bootstrap, "build_architecture", side_effect=fake_architecture):
+            record = self.bootstrap.prepare(args)
+
+        bound = self.bootstrap.read_json(output / "inputs/run_manifest.json")
+        self.assertEqual(bound["cases"][0]["oracle"]["task_id"], "task::1")
+        self.assertEqual(bound["cases"][0]["oracle"]["entry"]["oracle_final"], "Fixture inspected")
+        self.assertEqual(bound["cases"][0]["oracle"]["match_method"], "task_id")
+        self.assertTrue((output / "inputs/oracle_binding.json").is_file())
+        mapping = output / "inputs/oracle_mapping.csv"
+        self.assertTrue(mapping.is_file())
+        with mapping.open(encoding="utf-8-sig") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual(rows[0]["case"], "case_001")
+        self.assertEqual(rows[0]["task_id"], "task::1")
+        self.assertEqual(rows[0]["match_method"], "task_id")
+        self.assertEqual(rows[0]["status"], "matched")
+        self.assertEqual(record["oracle"]["matched_cases"], 1)
 
 
 if __name__ == "__main__":

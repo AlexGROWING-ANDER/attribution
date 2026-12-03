@@ -152,7 +152,7 @@ def stage_contract(case,protocol,pages,workspace):
     (workspace/'step_judgments').mkdir()
     return index
 
-PROMPT_VERSION = "stepwise-prompt-r5"
+PROMPT_VERSION = "stepwise-prompt-r8"
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts/stepwise_en.txt"
 
 

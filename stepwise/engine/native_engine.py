@@ -116,6 +116,53 @@ def install_framework_inputs(case,workspace,out):
  return knowledge,architecture
 
 
+ORACLE_SCHEMA='attribution-oracle-binding-v1'
+
+
+def _is_sha256(value):
+ return isinstance(value,str) and len(value)==64 and all(character in '0123456789abcdef' for character in value)
+
+
+def oracle_entry_sha256(entry):
+ canonical=json.dumps(entry,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+ return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+
+
+def validate_oracle_binding(binding):
+ if not isinstance(binding,dict) or binding.get('schema')!=ORACLE_SCHEMA:
+  raise ValueError('Unknown oracle binding schema')
+ entry=binding.get('entry')
+ if not isinstance(entry,dict):raise ValueError('Oracle binding has no task entry')
+ if not isinstance(binding.get('task_id'),str) or not binding['task_id']:
+  raise ValueError('Oracle binding has no task_id')
+ if not _is_sha256(binding.get('source_sha256')) or not _is_sha256(binding.get('entry_sha256')):
+  raise ValueError('Oracle binding hashes are invalid')
+ if binding['entry_sha256']!=oracle_entry_sha256(entry):
+  raise ValueError('Oracle entry changed after binding')
+ if not isinstance(binding.get('source'),str) or not binding['source']:
+  raise ValueError('Oracle binding has no source path')
+ return binding
+
+
+def install_oracle_input(case,workspace,out):
+ binding=case.get('oracle')
+ if binding is None:return None
+ validate_oracle_binding(binding)
+ workspace=Path(workspace).resolve()
+ destination=(workspace/'oracle.json').resolve()
+ if not destination.is_relative_to(workspace):raise ValueError('Oracle reference escapes the workspace')
+ if destination.exists():raise ValueError('Oracle reference destination already exists')
+ payload={'schema':ORACLE_SCHEMA,'source':binding['source'],
+          'source_sha256':binding['source_sha256'],'task_id':binding['task_id'],
+          'entry_sha256':binding['entry_sha256'],'oracle':binding['entry']}
+ destination.write_text(json.dumps(payload,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+ installed={**{key:value for key,value in binding.items() if key!='entry'},
+            'path':'oracle.json',
+            'authority':'task-level acceptance reference; never current-attempt evidence'}
+ atomic_json(Path(out)/'oracle_binding.json',installed)
+ return installed
+
+
 _ALOCKS={}
 _ALOCK_G=threading.Lock()
 
@@ -453,6 +500,7 @@ def run_native(case,skill,sm,protocol,store,out,wall=850,*,command,endpoint,key,
  runtime=current_runtime()
  w=out/'workspace';w.mkdir(exist_ok=True);home=out/'home';home.mkdir(exist_ok=True)
  framework_knowledge,framework_architecture=install_framework_inputs(case,w,out)
+ oracle=install_oracle_input(case,w,out)
  _sk=w/'.agents/skills/gui-trajectory-attribution'
  shutil.copytree(skill,_sk)
  for _f in (w/'.agents/skills/gui-trajectory-attribution/references').rglob('*.md'):
@@ -496,6 +544,7 @@ def run_native(case,skill,sm,protocol,store,out,wall=850,*,command,endpoint,key,
         'normalization':'Original textual fields retained. In-log binary attachments outside the website gallery are replaced deterministically by the shared existing reader. Every named image has the existing q85 bytes at original dimensions.'}
  if framework_knowledge:index['framework_knowledge']=framework_knowledge
  if framework_architecture:index['framework_architecture']=framework_architecture
+ if oracle:index['oracle']=oracle
  (w/'input_index.json').write_text(json.dumps(index,ensure_ascii=False,indent=2),encoding='utf8')
  prompt=build_prompt(case,protocol,pages,w)
  (out/'prompt.txt').write_text(prompt,encoding='utf8')

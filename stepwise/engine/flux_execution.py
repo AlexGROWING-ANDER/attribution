@@ -67,6 +67,7 @@ def stage_workspace(case, skill, sm, protocol, store, out):
     w = out / "workspace"
     w.mkdir()
     framework_knowledge,framework_architecture=engine.install_framework_inputs(case,w,out)
+    oracle=engine.install_oracle_input(case,w,out)
     _sk=w/'.agents/skills/gui-trajectory-attribution'
     shutil.copytree(skill,_sk)
     for _f in (w/'.agents/skills/gui-trajectory-attribution/references').rglob('*.md'):
@@ -113,6 +114,7 @@ def stage_workspace(case, skill, sm, protocol, store, out):
            'normalization':'Original textual fields retained. In-log binary attachments outside the website gallery are replaced deterministically by the shared existing reader. Every named image has the existing q85 bytes at original dimensions.'}
     if framework_knowledge:index['framework_knowledge']=framework_knowledge
     if framework_architecture:index['framework_architecture']=framework_architecture
+    if oracle:index['oracle']=oracle
     (w/'input_index.json').write_text(json.dumps(index,ensure_ascii=False,indent=2),encoding='utf8')
     prompt=engine.build_prompt(case,protocol,pages,w)
     (out/'prompt.txt').write_text(prompt,encoding='utf8')
@@ -417,6 +419,11 @@ def render_task(out):
 原始材料、冻结 Skill 和 Prompt 重新完成全部分析、checkpoint、逐 step 提交和全局汇总。
 上一轮列出的每个错误都必须在本地 `io.py check` 中消失后才能回复 DONE。
 """
+    oracle = ""
+    if (Path(out) / "workspace/oracle.json").is_file():
+        oracle = (f"可选任务参考 `{Path(out) / 'workspace/oracle.json'}` 可在读取轨迹前用原生 "
+                  "exec_command 全文读取；它不是轨迹证据，不经 read/acknowledge 门面登记，"
+                  "也不计入图库覆盖。\n")
     return f"""# Flux 原生归因执行任务
 
 仅处理当前案例，工作区为 `{out / 'workspace'}`。继承 Flux 原生会话能力，不指定模型，
@@ -425,9 +432,9 @@ def render_task(out):
 完整读取工作区内 `.agents/skills/gui-trajectory-attribution/SKILL.md` 并按原 Skill 分析。
 完整读取 `{out / 'prompt.txt'}`，严格遵循其中的 checkpoint、逐步提交和全局汇总顺序。
 原始归因算法、Prompt、标签、Schema 和 io.py 保持原样。
-启动文档（本任务、Prompt、Skill、引用、Schema、input/step_index 及架构概览）
+启动文档（本任务、Prompt、Skill、引用、Schema、input/step_index、架构概览及可选 oracle）
 允许用原生 exec_command 逐文件 cat 全文，在读取轨迹之前完成；它们不经轨迹票据门面。
-下述 read/acknowledge 门面只用于轨迹日志和图库，避免与 checkpoint 的启动顺序冲突。
+{oracle}下述 read/acknowledge 门面只用于轨迹日志和图库，避免与 checkpoint 的启动顺序冲突。
 
 读取轨迹材料使用本地工具门面：
 `python3 {facade} read --out {out} --resource logs/page_001.txt`

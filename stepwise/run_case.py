@@ -119,6 +119,8 @@ def load_inputs(engine, manifest_path: Path, case_id: str, expected_manifest_sha
     case["framework_knowledge"], case["framework_architecture"] = resolve_framework_inputs(
         engine, manifest, manifest_path.parent, case["identity"]
     )
+    if case.get("oracle") is not None:
+        engine.validate_oracle_binding(case["oracle"])
     registry = read_json(skill / "references" / "template-registry.json")
     template = registry["templates"].get(case["identity"]["template_id"])
     if (not template or template["framework"] != case["identity"]["framework"]

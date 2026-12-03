@@ -50,6 +50,30 @@ class FluxExecutionTests(unittest.TestCase):
         self.assertNotIn("model_provider", flux.read_json(self.out / "input_binding.json"))
         self.assertFalse((self.out / "pid.json").exists())
 
+    def test_optional_oracle_is_staged_as_reference_not_evidence(self):
+        entry = {
+            "task_id": "synthetic::1", "intent": "Inspect synthetic fixture",
+            "oracle_final": "Fixture inspected",
+            "checkpoints": [{"id": "C1", "point": "inspect", "expected": "observed"}],
+        }
+        self.loaded[0]["oracle"] = {
+            "schema": flux.engine.ORACLE_SCHEMA,
+            "source": "/tmp/synthetic-oracle.json",
+            "source_sha256": "0" * 64,
+            "task_id": "synthetic::1",
+            "entry_sha256": flux.engine.oracle_entry_sha256(entry),
+            "entry": entry,
+        }
+        out = self.fixture.path.parent / "flux-oracle"
+        flux.prepare_case(self.loaded, out, self.binding)
+        index = flux.read_json(out / "workspace/input_index.json")
+        self.assertEqual(index["oracle"]["path"], "oracle.json")
+        self.assertEqual(index["oracle"]["task_id"], "synthetic::1")
+        self.assertTrue((out / "workspace/oracle.json").is_file())
+        self.assertTrue((out / "oracle_binding.json").is_file())
+        session, loaded = flux.validate_session(out)
+        self.assertEqual(flux.delivery_receipt(out, session, loaded)["events"], [])
+
     def test_staged_inventory_matches_the_bytes_delivered_in_the_workspace(self):
         workspace = self.out / "workspace"
         index = flux.read_json(workspace / "input_index.json")

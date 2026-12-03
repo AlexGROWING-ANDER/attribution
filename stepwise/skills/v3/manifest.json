@@ -1,8 +1,8 @@
 {
-  "skill_version": "0.16.0",
+  "skill_version": "0.16.1",
   "status": "FROZEN_PUBLISHED",
   "files": {
-    "SKILL.md": "1df7bdcf4eb2e6b1858ce5346d0513126ca71e585f9d9a5bf87a3f43e020538f",
+    "SKILL.md": "2fe095991a9f6e8830d00861ea0ef95203fecc103498c597e2e199d5a692e2bd",
     "agents/openai.yaml": "516f3af3bca005080e32a5dfba86f2fe5579753022e67b2ad08c5b7d78eb04e2",
     "references/actor-mapping.json": "3ab5a225e7ed15dc71a4d74efe9e2b974efd23c47bd26816cdcd3121ad363284",
     "references/evidence-rules.md": "9cac28dde049f94d12fd23eadf7761968d565b90b90f9f0f363c2bb6209cda5c",
@@ -13,7 +13,7 @@
     "references/output.schema.json": "c80f749c541db626e19590edda986f2c842ee37e5f02879c0cb1bb5a668ec476",
     "references/runtime-evidence.md": "0b7b9c9630c92fbd54c253ca6b9b8101b0a27ecb55aafbba9626ecd275888a88",
     "references/submission-review.md": "6135de1e88277fbdc81101d5f7b792ea9386b70cd5712e73656a63227606241d",
-    "references/checkpoint-plan.md": "1af44014e14855b3ef8df679bcca5b933325d94d93d2ea12b7818e49da1bd7f4",
+    "references/checkpoint-plan.md": "d42399b0445f89177659a11931d1e56d285dd2d337788ddde4677767079a7e58",
     "references/task-policy.json": "9ebac70cca3d62a3ace44cccfb443d76845d7a4e801be9a28ae512609274f080",
     "references/template-registry.json": "9d857ea595578a506cf7ce76955ac309bd8a1f3cb1856f4a85dba9eee76227c8",
     "scripts/validate_result.py": "422cc5dc06ef390090dca563f74054f68284dec8ba1a7855353d90d81b7aee8b",
