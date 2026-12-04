@@ -90,9 +90,25 @@ def load_adapter_config(path: Path | None = None) -> list[dict]:
         depth = adapter.get("case_depth", 1)
         if type(depth) is not int or depth < 1:
             raise ValueError("Dataset adapter case_depth must be a positive integer")
+        if adapter["package"] == "*":
+            manifest_name = adapter.get("package_manifest", "manifest.json")
+            if not isinstance(manifest_name, str) or not manifest_name:
+                raise ValueError("Wildcard dataset adapter needs a package_manifest filename")
         group_names(adapter)
         seen.add(adapter["id"])
     return adapters
+
+
+def _manifest_package_matches(package: Path, adapter: dict) -> bool:
+    manifest_name = adapter.get("package_manifest", "manifest.json")
+    manifest_path = package / manifest_name
+    try:
+        if not manifest_path.is_file() or not (package / adapter["cases"]).is_dir():
+            return False
+        manifest = read_json(manifest_path)
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("framework") == adapter["framework"]
 
 
 def _package_candidates(cases: Path, adapters: list[dict], framework: str | None):
@@ -102,6 +118,33 @@ def _package_candidates(cases: Path, adapters: list[dict], framework: str | None
     for base in search:
         for adapter in adapters:
             if framework and adapter["framework"] != framework:
+                continue
+            if adapter["package"] == "*":
+                found = []
+                for base in search:
+                    if _manifest_package_matches(base, adapter):
+                        found.append(base)
+                if resolved.is_dir():
+                    try:
+                        children = list(resolved.iterdir())
+                    except OSError:
+                        children = []
+                    for child in children:
+                        if not child.is_dir():
+                            continue
+                        if _manifest_package_matches(child, adapter):
+                            found.append(child)
+                        try:
+                            grandchildren = list(child.iterdir())
+                        except OSError:
+                            grandchildren = []
+                        for grandchild in grandchildren:
+                            if grandchild.is_dir() and _manifest_package_matches(grandchild, adapter):
+                                found.append(grandchild)
+                for package in found:
+                    annotation = package / adapter["annotation"] if adapter.get("annotation") else None
+                    case_root = package / adapter["cases"]
+                    candidates.append((adapter, package.parent.parent, package, case_root, annotation))
                 continue
             packages = (
                 [base] if base.name.casefold() == adapter["package"].casefold()
@@ -123,6 +166,8 @@ def _package_candidates(cases: Path, adapters: list[dict], framework: str | None
     # Also accept a dataset root containing <group>/<package>.
     for adapter in adapters:
         if framework and adapter["framework"] != framework:
+            continue
+        if adapter["package"] == "*":
             continue
         for group in matching_directories(resolved, group_names(adapter)):
             for package in matching_directories(group, (adapter["package"],)):
@@ -492,12 +537,13 @@ def build_manifest(layout: dict, cache_root: Path, case_ids: list[str] | None = 
         "agent_s2": module.build_agent_s2,
         "uipath": module.build_uipath,
         "osworld_mobile": module.build_osworld_mobile,
+        "agent_s4": module.build_agent_s4,
     }
     builder = builders.get(layout["builder"])
     if builder is None:
         raise ValueError("Unsupported manifest builder: " + str(layout["builder"]))
     options = {"package_root": Path(layout["package_root"])}
-    if layout["builder"] == "osworld_mobile":
+    if layout["builder"] in ("osworld_mobile", "agent_s4"):
         if evidence_root is None:
             raise ValueError("OSWorld manifests require an empty evidence staging directory")
         options.update(case_ids=case_ids, evidence_root=Path(evidence_root).resolve())
@@ -621,7 +667,7 @@ def prepare(args) -> dict:
     inputs = output / "inputs"
     inputs.mkdir(parents=True, exist_ok=True)
     manifest_options = {}
-    if layout["builder"] == "osworld_mobile":
+    if layout["builder"] in ("osworld_mobile", "agent_s4"):
         manifest_options["evidence_root"] = output / "evidence"
     manifest = build_manifest(
         layout, args.cache_root.expanduser().resolve(), args.case_ids, **manifest_options,
@@ -765,7 +811,7 @@ def parser() -> argparse.ArgumentParser:
     inspect_parser = subparsers.add_parser("inspect", help="Recognize an input layout without writing files")
     inspect_parser.add_argument("--cases", required=True, type=Path)
     inspect_parser.add_argument("--code", type=Path)
-    inspect_parser.add_argument("--framework", choices=("mobile_agent_v3", "agent_s2", "uipath"))
+    inspect_parser.add_argument("--framework", choices=("mobile_agent_v3", "agent_s2", "uipath", "agent_s4"))
     inspect_parser.add_argument("--adapters", type=Path)
     inspect_parser.add_argument("--pack", type=Path)
     inspect_parser.set_defaults(handler=inspect)
@@ -774,7 +820,7 @@ def parser() -> argparse.ArgumentParser:
     prepare_parser.add_argument("--cases", required=True, type=Path)
     prepare_parser.add_argument("--code", type=Path)
     prepare_parser.add_argument("--out", required=True, type=Path)
-    prepare_parser.add_argument("--framework", choices=("mobile_agent_v3", "agent_s2", "uipath"))
+    prepare_parser.add_argument("--framework", choices=("mobile_agent_v3", "agent_s2", "uipath", "agent_s4"))
     prepare_parser.add_argument("--adapters", type=Path)
     prepare_parser.add_argument("--pack", type=Path)
     prepare_parser.add_argument("--mode", choices=("generated", "manual"))

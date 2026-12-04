@@ -87,9 +87,31 @@ class ReleaseTests(unittest.TestCase):
     def test_frozen_skill_hashes(self):
         base = ROOT / "stepwise/skills/v3"
         manifest = run_case.read_json(base / "manifest.json")
-        self.assertEqual(manifest["skill_version"], "0.16.1")
+        self.assertEqual(manifest["skill_version"], "0.17.0")
         for relative, expected in manifest["files"].items():
             self.assertEqual(run_case.sha256(base / "gui-trajectory-attribution" / relative), expected)
+
+    def test_agent_s4_dimensions_template_is_registered(self):
+        base = ROOT / "stepwise/skills/v3"
+        registry = run_case.read_json(
+            base / "gui-trajectory-attribution/references/template-registry.json"
+        )
+        entry = registry["templates"]["agent_s4"]
+        self.assertEqual(entry["schema"], "dimensions")
+        taxonomy = run_case.read_json(
+            base / "gui-trajectory-attribution/references" / entry["taxonomy_path"]
+        )
+        self.assertEqual(taxonomy["_meta"]["schema"], "dimensions")
+        self.assertEqual(set(taxonomy["zh"]), set(taxonomy["en"]))
+        for section in taxonomy["zh"]:
+            self.assertEqual(set(taxonomy["zh"][section]), set(taxonomy["en"][section]))
+        self.assertEqual(set(taxonomy["zh"]["modules"]), {
+            "prime_model", "tool_agent", "prime_runtime", "gui_interface", "environment_app",
+        })
+        self.assertTrue({"F1", "F8", "F9", "E1", "E2"} <= set(taxonomy["zh"]["root_cause_functions"]))
+        self.assertTrue({"R1", "R2", "R3", "R4", "R5"} <= set(taxonomy["zh"]["recovery_functions"]))
+        self.assertIn("unverified_visual_claim", taxonomy["zh"]["mechanisms"])
+        self.assertIn("tool_invocation", taxonomy["zh"]["objects"])
 
     def test_template_registry_rejects_taxonomy_drift(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -987,6 +1009,47 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual([entry["step"] for entry in result["evidence"]], [1, 2])
         self.assertEqual(result["goals"][0]["steps"], [1, 2])
         self.assertEqual(result["goals"][0]["step_range"], [1, 2])
+
+    def test_agent_s4_causal_events_are_assembled(self):
+        self.case["identity"]["framework"] = "agent_s4"
+        self.record["causal_events"] = [{
+            "id": "C1", "causal_role": "root_cause", "module": "prime_model", "function": "F4",
+            "mechanism": "wrong_tool_selection", "object": "tool_invocation",
+            "summary": "Selected the wrong tool", "evidence_indexes": [0],
+        }]
+        save(self.workspace / "step_judgments/step_001.json", self.record)
+        result = protocol.assemble(self.workspace, self.case, self.receipt)
+        self.assertEqual(result["causal_events"], [{
+            "id": "C01_1", "step": 1, "causal_role": "root_cause", "module": "prime_model", "function": "F4",
+            "mechanism": "wrong_tool_selection", "object": "tool_invocation",
+            "summary": "Selected the wrong tool", "evidence_ids": ["E01_1"],
+        }])
+        audit = run_case.read_json(self.workspace.parent / "stepwise_assembly_audit.json")
+        self.assertEqual(audit["causal_events"], 1)
+
+    def test_agent_s4_requires_causal_events_on_every_step(self):
+        self.case["identity"]["framework"] = "agent_s4"
+        with self.assertRaisesRegex(ValueError, "requires causal_events"):
+            protocol.assemble(self.workspace, self.case, self.receipt)
+
+    def test_agent_s4_error_verdict_requires_an_issue(self):
+        self.case["identity"]["framework"] = "agent_s4"
+        self.record["verdict"] = "error"
+        self.record["causal_events"] = []
+        save(self.workspace / "step_judgments/step_001.json", self.record)
+        with self.assertRaisesRegex(ValueError, "error verdict requires"):
+            protocol.assemble(self.workspace, self.case, self.receipt)
+
+    def test_agent_s4_causal_event_evidence_index_must_be_in_step(self):
+        self.case["identity"]["framework"] = "agent_s4"
+        self.record["causal_events"] = [{
+            "id": "C1", "causal_role": "root_cause", "module": "prime_model", "function": "F4",
+            "mechanism": "wrong_tool_selection", "object": "tool_invocation",
+            "summary": "Selected the wrong tool", "evidence_indexes": [1],
+        }]
+        save(self.workspace / "step_judgments/step_001.json", self.record)
+        with self.assertRaisesRegex(ValueError, "evidence_indexes out of range"):
+            protocol.assemble(self.workspace, self.case, self.receipt)
 
     def test_missing_step_is_rejected(self):
         (self.workspace / "step_judgments/step_001.json").unlink()

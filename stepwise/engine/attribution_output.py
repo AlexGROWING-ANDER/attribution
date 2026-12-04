@@ -19,6 +19,7 @@ ATTRIBUTION_FIELDS = (
     "recovery_opportunity",
     "template_gaps",
     "limitations",
+    "causal_events",
 )
 SOURCES = (
     ("result.json", "result"),

@@ -1,6 +1,6 @@
 {
-  "registry_version": "1.10",
-  "skill_version": "0.16.0",
+  "registry_version": "1.11",
+  "skill_version": "0.17.0",
   "policy_id": "gui-attribution-policy-4",
   "templates": {
     "mobile_agent_v3": {
@@ -32,6 +32,16 @@
       "sha256": "40d0578c097a0eb182abda57a5e5c689ac0868f36f38b56f0595f9e28e10916a",
       "source": "agentFailureReasonCategorization/frameworks/uipath/taxonomy.json",
       "source_sha256": "a886f8dc385aab2606cf725d5f76ae0237579fd6e3c619df55fe1a77f8ec5cea"
+    },
+    "agent_s4": {
+      "framework": "agent_s4",
+      "schema": "dimensions",
+      "version": "0.1-trial",
+      "trial": true,
+      "taxonomy_path": "taxonomies/agent_s4.json",
+      "sha256": "231104e14c9bc4e7f295979480944863b8073b064937052c4c76d226b11f19f6",
+      "source": "project/agent_s4/taxonomy.json",
+      "source_sha256": "231104e14c9bc4e7f295979480944863b8073b064937052c4c76d226b11f19f6"
     }
   },
   "project_extensions": {
@@ -61,6 +71,18 @@
           "l3": null
         },
         "uipath": {
+          "module": null,
+          "function": "E2",
+          "mechanisms": [
+            "account_permission",
+            "insufficient_content",
+            "unavailable_option",
+            "no_matching_result",
+            "capacity_business_limit"
+          ],
+          "object": "affected existing object or null"
+        },
+        "agent_s4": {
           "module": null,
           "function": "E2",
           "mechanisms": [

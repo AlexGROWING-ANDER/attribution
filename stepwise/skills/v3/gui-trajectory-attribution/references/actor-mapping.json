@@ -67,6 +67,48 @@
         "app",
         "environment"
       ]
+    },
+    "agent_s4": {
+      "prime_model": [
+        "prime_model",
+        "prime",
+        "model",
+        "assistant",
+        "planner"
+      ],
+      "tool_agent": [
+        "tool_agent",
+        "tool_call",
+        "toolcall",
+        "ipython",
+        "bash",
+        "code",
+        "browser_tool"
+      ],
+      "prime_runtime": [
+        "prime_runtime",
+        "runtime",
+        "kernel",
+        "step_runner",
+        "session",
+        "compaction"
+      ],
+      "gui_interface": [
+        "gui_interface",
+        "shadow",
+        "shadow_interface",
+        "screenshot",
+        "atree",
+        "keyboard",
+        "mouse",
+        "pyautogui",
+        "browser",
+        "controller"
+      ],
+      "environment_app": [
+        "app",
+        "environment"
+      ]
     }
   },
   "external_actors": {
@@ -170,6 +212,38 @@
       "memory": [
         "memory",
         "state_estimation"
+      ]
+    },
+    "agent_s4": {
+      "prime_model": [
+        "understanding",
+        "perception",
+        "state_estimation",
+        "planning",
+        "verification",
+        "memory",
+        "grounding",
+        "command_generation"
+      ],
+      "tool_agent": [
+        "planning",
+        "grounding",
+        "command_generation",
+        "verification"
+      ],
+      "prime_runtime": [
+        "execution",
+        "adaptation",
+        "verification"
+      ],
+      "gui_interface": [
+        "perception",
+        "grounding",
+        "adaptation",
+        "execution"
+      ],
+      "environment_app": [
+        "environment"
       ]
     }
   },

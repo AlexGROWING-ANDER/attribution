@@ -6,7 +6,7 @@
       "const": "1.0"
     },
     "skill_version": {
-      "const": "0.16.0"
+      "const": "0.17.0"
     },
     "case": {
       "type": "object",
@@ -20,7 +20,8 @@
           "enum": [
             "mobile_agent_v3",
             "agent_s2",
-            "uipath"
+            "uipath",
+            "agent_s4"
           ]
         },
         "dataset": {
@@ -1104,6 +1105,93 @@
       "items": {
         "type": "string",
         "minLength": 1
+      },
+      "minItems": 0
+    },
+    "causal_events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "step",
+          "causal_role",
+          "module",
+          "function",
+          "mechanism",
+          "object",
+          "summary",
+          "evidence_ids"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "causal_role": {
+            "enum": [
+              "root_cause",
+              "recovery_failure",
+              "independent_secondary_error",
+              "recovered_error"
+            ]
+          },
+          "module": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "function": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mechanism": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "object": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        }
       },
       "minItems": 0
     }

@@ -1,0 +1,20 @@
+{
+  "schema": "framework-pack-v1",
+  "framework": "agent_s4",
+  "architecture": {
+    "mode": "generated",
+    "repo_env": "AGENT_S4_REPO",
+    "source_roots": [
+      "upstream/agent_s4",
+      "upstream/osworld_setup/s4/agent_harness/prime-agent-runtime/src",
+      "upstream/osworld_setup/s4/seeds/combined"
+    ],
+    "include": [
+      "**/*.py"
+    ],
+    "exclude": [
+      "**/*_test.py",
+      "**/test_*.py"
+    ]
+  }
+}

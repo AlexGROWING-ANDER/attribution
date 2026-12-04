@@ -27,6 +27,7 @@ PHASES = {
     "unknown",
 }
 VERDICTS = {"reasonable", "error", "uncertain"}
+CAUSAL_ROLES = {"root_cause", "recovery_failure", "independent_secondary_error", "recovered_error"}
 DERIVED_ROOT = "derived_views"
 DERIVED_SCHEMA = "stepwise-derived-view-v1"
 DERIVED_MIN_SCALE = 1.0
@@ -292,7 +293,9 @@ def require_evidence_fields(evidence: dict) -> None:
 
 
 def check_step_value(value: dict, step: int, known: set[str], prior: dict | None = None) -> None:
-    require_fields(value, ("step", "verdict", "summary", "evidence"))
+    unexpected = set(value) - {"step", "verdict", "summary", "evidence", "causal_events"}
+    if unexpected:
+        raise HelperError("Unexpected field " + sorted(unexpected)[0])
     if type(value["step"]) is not int or value["step"] != step:
         raise HelperError(f"Revision step mismatch: {step}" if prior is not None else "step must be an integer")
     if value["verdict"] not in VERDICTS:
@@ -333,6 +336,31 @@ def check_step_value(value: dict, step: int, known: set[str], prior: dict | None
             raise HelperError("Unknown revision source_id" if prior is not None else "Unknown source_id")
         if evidence["phase"] not in PHASES:
             raise HelperError("Invalid revision phase" if prior is not None else "Invalid phase")
+
+    identity = read_json(WORK / "identity.json") if (WORK / "identity.json").is_file() else {}
+    events = value.get("causal_events", [])
+    if identity.get("framework") == "agent_s4" and "causal_events" not in value:
+        raise HelperError("agent_s4 step record requires causal_events")
+    if not isinstance(events, list):
+        raise HelperError("causal_events must be a list")
+    for event_index, event in enumerate(events, 1):
+        if not isinstance(event, dict):
+            raise HelperError(f"causal event {event_index} must be an object")
+        require_fields(event, ("id", "causal_role", "module", "function", "mechanism", "object", "summary", "evidence_indexes"))
+        if event["causal_role"] not in CAUSAL_ROLES:
+            raise HelperError(f"causal event {event_index}: invalid causal_role")
+        for field in ("id", "function", "summary"):
+            if not isinstance(event[field], str) or not event[field].strip():
+                raise HelperError(f"causal event {event_index}: {field} must be a nonempty string")
+        for field in ("module", "mechanism", "object"):
+            if event[field] is not None and (not isinstance(event[field], str) or not event[field].strip()):
+                raise HelperError(f"causal event {event_index}: {field} must be a string or null")
+        indexes = event["evidence_indexes"]
+        if not isinstance(indexes, list) or not indexes:
+            raise HelperError(f"causal event {event_index}: evidence_indexes must be nonempty")
+        for item in indexes:
+            if type(item) is not int or item < 0 or item >= len(value["evidence"]):
+                raise HelperError(f"causal event {event_index}: evidence index out of range")
 
 
 def read_checked_step(step: int, known: set[str]) -> dict:

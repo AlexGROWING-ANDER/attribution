@@ -41,6 +41,8 @@ description: "结合 GUI 任务的模块日志、实际动作、执行回执和�
 
 Checkpoint 是验收脚手架，不是证据，不能使用证据 ID，也不能单独证明模型错误或直接决定 L1/L2/L3、责任标签和错误步骤。最终 `goals` 必须逐项承接所有 required checkpoint；可以追加由直接证据发现的额外目标。
 
+对于声明 causal events 的模板（当前为 agent_s4），每个 step 记录还必须包含 `causal_events` 数组。只在某一步引入了新的、可独立纠正、并影响后续执行的失败机制时，才记录一个 causal event；已有错误自然导致的下游行为属于 error propagation，最终的错点击/错页面/任务失败属于 failure manifestation，都不重复标注。每项填写 `causal_role/module/function/mechanism/object/summary`，并用 `evidence_indexes` 引用该 step 的 evidence 位置。`causal_role` 取 `root_cause / recovery_failure / independent_secondary_error / recovered_error`；`root_cause` 最多一个，`recovery_failure` 使用 R1-R5，其他角色使用 F1-F9/E1/E2。没有 causal event 时提交空数组。
+
 ### 1. 核对任务，并提出问题来源假设
 
 逐项记录对象、动作、数量、排序/筛选约束和顺序，依据原始指令及公共任务口径确定验收条件。数据集明确绑定的平台或对象来源约束，也应保留在相关 `goals.requirement` 中，不能只放在身份元数据里；描述一个局部操作完成时，同时核对它发生在要求的平台与对象上。非约束性的目录名、UUID或环境默认值不升级成任务要求。Agent自行增加的计划、检查或汇报步骤不自动成为验收要求；具体边界见判定规则中的“验收条件来源”。把目标预先满足与本次动作完成分开。

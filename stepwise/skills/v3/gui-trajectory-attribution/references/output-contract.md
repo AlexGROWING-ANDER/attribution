@@ -46,6 +46,12 @@ evidence.phase的七个合法取值仅为before_action、after_action、decision
 
 原始source/source_id是归因引用锚点。经过拼接或分段的阅读页只提供原来源的视图；locator须指向所选原来源内的字段/区域，不混入其他页名。保留原编号和时序映射，不能为通过校验更换到一条未读或不支持该事实的来源。
 
+## 逐 step causal failure events
+
+agent_s4 的 step record 必须包含 `causal_events` 数组。一个 causal event 表示一次具有独立归因意义的失败事件，不是所有错误 step。只有某一步引入了新的、可独立纠正、并影响后续执行的失败机制时，才记录新事件；已有错误导致的下游错误行为属于 error propagation，最终的错点击/错页面/任务失败属于 failure manifestation，不重复标注。
+
+字段为 `id/causal_role/module/function/mechanism/object/summary/evidence_indexes`。`causal_role` 取 `root_cause`、`recovery_failure`、`independent_secondary_error`、`recovered_error`；`root_cause` 最多一个，`recovery_failure` 使用 R1-R5，其余角色使用 F1-F9/E1/E2。调用方组装为结果顶层 `causal_events` 并把索引映射为 evidence ID。`causal_events` 不替代 `attribution.initial/recovery` 主因，也不改变 goals/coverage 的判定。
+
 ## 候选与根因
 
 error_candidates逐项记录id、step、actor、stage、偏离、后果、是否已恢复及证据。stage是分析位置，不是基础模板新标签；区分grounding、command_generation、adaptation等，给命令行/定位责任分析留下明确位置。一次被运行器拒绝、界面无状态变化、下一步立即恢复且后续不受影响的瞬时动作错误不进入error_candidates；除非重复发生或造成持续状态、决策、预算或验收影响，否则只在limitations记录。

@@ -29,6 +29,13 @@ OSWORLD_EXCLUDED = {
     "step_index.json", "input_index.json", "identity.json",
     "task_result.json", "score.json", "result.txt",
 }
+AGENT_S4_INSTRUCTION_SUFFIX = (
+    "\n\nThis instruction is in the context of whatever is currently open or "
+    "running on the computer. You may need to investigate that for yourself. "
+    "Do not ask user any follow-up questions."
+)
+AGENT_S4_SCORE_FILES = {"result.txt", "result.json", "score.json", "failure.json", "phase_results.json"}
+AGENT_S4_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 OSWORLD_STEP_DIR = re.compile(r"step_(?P<step>\d+)$")
 OSWORLD_MODULE_LOG = re.compile(r"step_(?P<step>\d+)_.+\.json$")
 
@@ -794,6 +801,393 @@ def build_osworld_mobile(base: Path, cache_root: Path, registry: dict,
     return {"cases": cases, "image_delivery": {
         "mode": "q85_webp_cas", "cache_root": str(cache_root.resolve()),
     }}
+
+
+def _agent_s4_truncate(value: str, limit: int = 16000) -> str:
+    if len(value) <= limit:
+        return value
+    return value[:limit] + f"\n...[truncated {len(value) - limit} characters]"
+
+
+def agent_s4_instruction(case_dir: Path, case: dict) -> str:
+    path = case_dir / "instruction.json"
+    if path.is_file():
+        value = read_json(path).get("instruction", "")
+    else:
+        raw_dir = (case_dir / case["raw_trajectory"]).parent
+        path = raw_dir / "instruction.txt"
+        value = path.read_text(encoding="utf-8-sig") if path.is_file() else ""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{case_dir}: empty Agent-S4 instruction")
+    value = value.replace("\r\n", "\n")
+    suffix = AGENT_S4_INSTRUCTION_SUFFIX.replace("\r\n", "\n")
+    if value.endswith(suffix):
+        value = value[:-len(suffix)]
+    else:
+        marker = "This instruction is in the context of whatever is currently open or running on the computer."
+        index = value.find(marker)
+        if index != -1:
+            value = value[:index]
+    return value.strip()
+
+
+def agent_s4_parse_events(case_dir: Path, raw_relative: str) -> tuple[list[tuple[int, dict]], list[int]]:
+    path = case_dir / raw_relative
+    if not path.is_file():
+        raise ValueError(f"{case_dir}: raw trajectory is missing: {raw_relative}")
+    events = []
+    invalid = []
+    for line_number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            invalid.append(line_number)
+            continue
+        if isinstance(event, dict):
+            events.append((line_number, event))
+        else:
+            invalid.append(line_number)
+    return events, invalid
+
+
+def _agent_s4_content_lines(content) -> list[str]:
+    if isinstance(content, str):
+        return ["TEXT:\n" + _agent_s4_truncate(content)]
+    if not isinstance(content, list):
+        return []
+    lines = []
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "text":
+            lines.append("TEXT:\n" + _agent_s4_truncate(item.get("text", "")))
+        elif kind == "thinking":
+            lines.append("THINKING:\n" + _agent_s4_truncate(item.get("thinking", "")))
+        elif kind == "toolCall":
+            arguments = json.dumps(item.get("arguments", {}), ensure_ascii=False, indent=2)
+            lines.append(
+                f"TOOL_CALL {item.get('name')} id={item.get('id')}\nARGUMENTS:\n"
+                + _agent_s4_truncate(arguments)
+            )
+        elif kind == "image":
+            lines.append(f"[IMAGE mimeType={item.get('mimeType')} bytes={len(item.get('data', ''))}]")
+    return lines
+
+
+def _agent_s4_sanitize_details(value):
+    if isinstance(value, dict):
+        return {
+            key: (f"[base64 {len(item)} bytes]" if key == "data" and isinstance(item, str) and len(item) > 256
+                  else _agent_s4_sanitize_details(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_agent_s4_sanitize_details(item) for item in value]
+    return value
+
+
+def _agent_s4_event_text(line_number: int, event: dict) -> str:
+    kind = event.get("type")
+    lines = [f"[trajectory line {line_number}] {kind}"]
+    if kind == "message_end":
+        message = event.get("message") or {}
+        lines.append(f"role={message.get('role')} stopReason={message.get('stopReason')}")
+        lines.extend(_agent_s4_content_lines(message.get("content")))
+        if message.get("errorMessage"):
+            lines.append("ERROR:\n" + _agent_s4_truncate(str(message["errorMessage"])))
+    elif kind == "tool_execution_start":
+        lines.append(f"tool={event.get('toolName')} id={event.get('toolCallId')}")
+        if event.get("args") is not None:
+            arguments = json.dumps(event["args"], ensure_ascii=False, indent=2)
+            lines.append("ARGS:\n" + _agent_s4_truncate(arguments))
+    elif kind == "tool_execution_end":
+        lines.append(
+            f"tool={event.get('toolName')} id={event.get('toolCallId')} isError={event.get('isError')}"
+        )
+        result = event.get("result")
+        if isinstance(result, dict):
+            lines.extend(_agent_s4_content_lines(result.get("content")))
+            if result.get("details") is not None:
+                details = json.dumps(_agent_s4_sanitize_details(result["details"]), ensure_ascii=False, indent=2)
+                lines.append("DETAILS:\n" + _agent_s4_truncate(details))
+    elif kind in {"auto_retry_start", "auto_retry_end", "compaction_start", "compaction_end"}:
+        payload = {key: value for key, value in event.items() if key != "type"}
+        lines.append(_agent_s4_truncate(json.dumps(payload, ensure_ascii=False)))
+    elif kind == "agent_end":
+        lines.append("agent_end")
+    return "\n".join(lines)
+
+
+def _agent_s4_step_bounds(events: list[tuple[int, dict]], entry: dict) -> tuple[int, int]:
+    assistant_by_id = {}
+    result_by_id = {}
+    for line_number, event in events:
+        if event.get("type") != "message_end":
+            continue
+        message = event.get("message") or {}
+        if message.get("role") == "assistant":
+            for item in message.get("content", []):
+                if isinstance(item, dict) and item.get("type") == "toolCall":
+                    assistant_by_id[item.get("id")] = line_number
+        elif message.get("role") == "toolResult":
+            tool_call_id = message.get("toolCallId")
+            if tool_call_id:
+                result_by_id[tool_call_id] = line_number
+    tool_call_id = entry.get("tool_call_id")
+    start_line = int(entry.get("start_line") or 1)
+    end_line = int(entry.get("end_line") or start_line)
+    assistant_line = assistant_by_id.get(tool_call_id)
+    if assistant_line is None:
+        assistant_line = start_line
+        for line_number, event in reversed(events):
+            if line_number >= start_line:
+                continue
+            message = (event.get("message") or {}) if event.get("type") == "message_end" else {}
+            if message.get("role") == "assistant":
+                assistant_line = line_number
+                break
+    result_line = result_by_id.get(tool_call_id)
+    if result_line is None:
+        result_line = end_line
+        for line_number, event in events:
+            if line_number <= end_line:
+                continue
+            if event.get("type") == "message_end" and (event.get("message") or {}).get("role") == "toolResult":
+                result_line = line_number
+                break
+            if event.get("type") in ("turn_end", "agent_end"):
+                result_line = line_number
+                break
+    return assistant_line, result_line
+
+
+def agent_s4_step_log(step: int, entry: dict, events: list[tuple[int, dict]]) -> tuple[str, int]:
+    assistant_line, result_line = _agent_s4_step_bounds(events, entry)
+    lines = [
+        f"STEP {step}",
+        "tool={} tool_call_id={} raw_lines={}-{} is_error={}".format(
+            entry.get("tool"), entry.get("tool_call_id"),
+            entry.get("start_line"), entry.get("end_line"), entry.get("is_error"),
+        ),
+        "",
+    ]
+    for line_number, event in events:
+        if assistant_line <= line_number <= result_line and event.get("type") not in {
+            "message_start", "message_update", "tool_execution_update",
+        }:
+            lines.append(_agent_s4_event_text(line_number, event))
+            lines.append("")
+    images = entry.get("images") or []
+    if images:
+        lines.append("STEP IMAGES:")
+        for image in images:
+            lines.append(
+                f"- {image.get('path')} locator={image.get('locator')} phase={image.get('phase')}"
+            )
+    return "\n".join(lines).rstrip() + "\n", result_line
+
+
+def agent_s4_tail_log(events: list[tuple[int, dict]], start_line: int) -> str:
+    lines = ["RUNTIME TAIL", f"after_line={start_line}", ""]
+    for line_number, event in events:
+        if line_number <= start_line:
+            continue
+        if event.get("type") in {"message_start", "message_update", "tool_execution_update"}:
+            continue
+        lines.append(_agent_s4_event_text(line_number, event))
+        lines.append("")
+    text = "\n".join(lines).rstrip() + "\n"
+    return text if len(text.splitlines()) > 3 else ""
+
+
+def agent_s4_stage_case(case_dir: Path, destination: Path, case: dict,
+                        step_index: dict, events: list[tuple[int, dict]],
+                        invalid_lines: list[int]) -> tuple[list[dict], list[int], list[str]]:
+    case_dir = Path(case_dir)
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    raw_relative = case["raw_trajectory"]
+    raw_path = case_dir / raw_relative
+    raw_dir = raw_path.parent
+    metadata = destination / "metadata"
+    logs = destination / "logs"
+    metadata.mkdir(parents=True, exist_ok=True)
+    logs.mkdir(parents=True, exist_ok=True)
+
+    copies = [
+        (case_dir / "instruction.json", metadata / "instruction.json"),
+        (case_dir / "step_index.json", metadata / "step_index.json"),
+        (case_dir / "action_events.jsonl", metadata / "action_events.jsonl"),
+        (case_dir / "traj.jsonl", metadata / "traj.jsonl"),
+        (case_dir / "raw/run_identity.json", metadata / "run_identity.json"),
+        (raw_dir / "instruction.txt", metadata / "instruction.txt"),
+        (raw_dir / "env_spec.json", metadata / "env_spec.json"),
+        (raw_dir / "exit_code.txt", metadata / "exit_code.txt"),
+        (raw_dir / "claude_stderr.log", metadata / "claude_stderr.log"),
+    ]
+    for source, target in copies:
+        if source.is_file() and source.stat().st_size:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+
+    image_steps: dict[str, set[int]] = {}
+    for entry in step_index.get("steps", []):
+        for image in entry.get("images", []):
+            relative = image["path"]
+            source = case_dir / relative
+            if not source.is_file():
+                raise ValueError(f"{case_dir}: step image is missing: {relative}")
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            image_steps.setdefault(relative, set()).add(int(entry["step"]))
+
+    other_images = []
+    for image in step_index.get("other_images", []):
+        relative = image["path"]
+        source = case_dir / relative
+        if not source.is_file():
+            continue
+        target_name = "step_0.png" if source.name == "step_0.png" else f"initial/{source.name}"
+        target = destination / target_name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        other_images.append(target_name)
+
+    expected_files = step_index.get("files") or {}
+    for relative in list(image_steps) + other_images:
+        source_rel = relative if relative in expected_files else None
+        if source_rel and expected_files[source_rel].get("sha256"):
+            actual = sha256(destination / relative)
+            if actual != expected_files[source_rel]["sha256"]:
+                raise ValueError(f"{case_dir}: staged image hash mismatch: {relative}")
+
+    steps = [int(item["step"]) for item in step_index.get("steps", [])]
+    inventory = []
+    result_lines = []
+    for entry in step_index.get("steps", []):
+        step = int(entry["step"])
+        text, result_line = agent_s4_step_log(step, entry, events)
+        result_lines.append(result_line)
+        relative = f"logs/step_{step:03d}.txt"
+        (destination / relative).write_text(text, encoding="utf-8")
+        inventory.append({"source": relative, "kind": "log", "step": step,
+                          "sha256": sha256(destination / relative)})
+
+    if result_lines:
+        tail = agent_s4_tail_log(events, max(result_lines))
+        if tail:
+            relative = "logs/runtime_tail.txt"
+            (destination / relative).write_text(tail, encoding="utf-8")
+            inventory.append({"source": relative, "kind": "log", "step": None,
+                              "sha256": sha256(destination / relative)})
+
+    ordered_images = []
+    for relative in other_images:
+        inventory.append({"source": relative, "kind": "image", "step": None,
+                          "sha256": sha256(destination / relative)})
+        ordered_images.append(relative)
+    for relative in sorted(image_steps, key=lambda item: (min(image_steps[item]), item)):
+        steps_for_image = sorted(image_steps[relative])
+        entry = {"source": relative, "kind": "image", "sha256": sha256(destination / relative)}
+        if len(steps_for_image) == 1:
+            entry["step"] = steps_for_image[0]
+        else:
+            entry["step"] = None
+            entry["steps"] = steps_for_image
+        inventory.append(entry)
+        ordered_images.append(relative)
+
+    for target in sorted(metadata.rglob("*")):
+        if not target.is_file():
+            continue
+        relative = target.relative_to(destination).as_posix()
+        kind = "log" if relative.endswith(".log") else "metadata"
+        inventory.append({"source": relative, "kind": kind, "step": None,
+                          "sha256": sha256(target)})
+
+    normalization = {
+        "schema": "agent-s4-normalization-v1",
+        "source_case": str(case_dir),
+        "raw_trajectory": raw_relative,
+        "raw_trajectory_sha256": sha256(raw_path),
+        "raw_trajectory_bytes": raw_path.stat().st_size,
+        "invalid_trajectory_lines": invalid_lines,
+        "excluded_evidence_files": sorted(AGENT_S4_SCORE_FILES),
+        "step_count": len(steps),
+        "image_count": len(ordered_images),
+    }
+    normalization_path = metadata / "normalization.json"
+    normalization_path.write_text(
+        json.dumps(normalization, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    inventory.append({"source": "metadata/normalization.json", "kind": "metadata", "step": None,
+                      "sha256": sha256(normalization_path)})
+
+    return inventory, steps, ordered_images
+
+
+def build_agent_s4(base: Path, cache_root: Path, registry: dict,
+                   *, package_root: Path | None = None, case_ids: list[str] | None = None,
+                   evidence_root: Path | None = None) -> dict:
+    package = dataset_package(base, "agent_s4", package_root)
+    manifest_path = package / "manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError("Agent-S4 package has no manifest.json: " + str(package))
+    manifest = read_json(manifest_path)
+    if manifest.get("schema_version") != 1 or manifest.get("framework") != "agent_s4":
+        raise ValueError("Agent-S4 package manifest identity mismatch")
+    if evidence_root is None:
+        raise ValueError("Agent-S4 builds require an evidence staging directory")
+    evidence_root = Path(evidence_root).resolve()
+    requested = None
+    if case_ids is not None:
+        requested = set(case_ids)
+    cases = []
+    skipped = []
+    for case in manifest.get("cases", []):
+        task_id = str(case.get("task_id", ""))
+        case_id = f"case_{task_id}"
+        if requested is not None and case_id not in requested and task_id not in requested:
+            continue
+        if int(case.get("steps", 0)) <= 0:
+            message = f"Agent-S4 case {task_id} has no tool actions"
+            if requested is not None:
+                raise ValueError(message)
+            skipped.append({"task_id": task_id, "case_id": case_id, "reason": message})
+            continue
+        case_dir = (package / case["path"]).resolve()
+        if not case_dir.is_relative_to(package):
+            raise ValueError(f"Agent-S4 case escapes package: {case['path']}")
+        step_index = read_json(case_dir / "step_index.json")
+        steps = contiguous([int(item["step"]) for item in step_index.get("steps", [])], case_id)
+        instruction = agent_s4_instruction(case_dir, case)
+        events, invalid_lines = agent_s4_parse_events(case_dir, case["raw_trajectory"])
+        destination = evidence_root / case_id
+        inventory, steps, ordered_images = agent_s4_stage_case(
+            case_dir, destination, case, step_index, events, invalid_lines,
+        )
+        dataset = "OSWorld 2.1/Agent-S4/" + str(manifest.get("trajectory_model") or "unknown")
+        identity = template_identity(
+            registry, "agent_s4", case_id, "agent_s4", dataset,
+            task_id, instruction, str(case.get("attempt") or "unknown"),
+            "osworld-v2.1-agent-s4-cases-v1",
+        )
+        cases.append(finalize_case(
+            case_id, identity, destination, inventory, steps, ordered_images,
+            cache_root, {"mode": "q85_webp_cas", "cache_root": str(cache_root.resolve())},
+        ))
+    if requested is not None and not cases:
+        raise ValueError("Requested Agent-S4 cases are absent: " + ", ".join(sorted(requested)))
+    result = {"cases": cases, "image_delivery": {
+        "mode": "q85_webp_cas", "cache_root": str(cache_root.resolve()),
+    }}
+    if skipped:
+        result["skipped_cases"] = skipped
+    return result
 
 
 def write_manifest(path: Path, manifest: dict) -> None:

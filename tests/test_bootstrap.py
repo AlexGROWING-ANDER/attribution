@@ -108,6 +108,20 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             self.bootstrap.detect_layout(self.root / "benchmark", self.adapters)
 
+    def test_detects_agent_s4_package_by_manifest_with_any_name(self):
+        root = self.root / "benchmark" / "anything" / "renamed_agent_s4_package"
+        attempt = root / "cases" / "001" / "attempt_1"
+        attempt.mkdir(parents=True)
+        (root / "manifest.json").write_text(json.dumps({
+            "schema_version": 1, "framework": "agent_s4", "cases": [],
+        }), encoding="utf-8")
+        layout = self.bootstrap.detect_layout(
+            root / "cases", self.adapters, framework="agent_s4",
+        )
+        self.assertEqual(layout["framework"], "agent_s4")
+        self.assertEqual(Path(layout["package_root"]), root.resolve())
+        self.assertEqual(layout["case_directories"], 1)
+
     def test_detects_osworld_attempt_layout_without_annotations(self):
         package = (
             self.root / "benchmark/OSWorld1.0/Mobile_Agent_v3/qwen3.7-plus"

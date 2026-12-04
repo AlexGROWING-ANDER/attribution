@@ -235,6 +235,45 @@ def validate_result(data, references=REFERENCES, evidence_root=None, access_rece
 
     coverage = data["coverage"]
     steps = set(coverage["available_steps"])
+    if data["case"]["framework"] == "agent_s4":
+        events = data.get("causal_events")
+        check(isinstance(events, list), "agent_s4 requires a causal_events list")
+        if isinstance(events, list) and taxonomy is not None:
+            precondition_types = set(registry["project_extensions"]["preconditions"]["types"])
+            root_events = [event for event in events if event.get("causal_role") == "root_cause"]
+            check(len(root_events) <= 1, "at most one root_cause causal event is allowed")
+            for event in events:
+                label = "causal_event " + str(event.get("id"))
+                check(event["step"] in steps, f"{label}: step outside attempt")
+                role = event["causal_role"]
+                check(role in {"root_cause", "recovery_failure", "independent_secondary_error", "recovered_error"},
+                      f"{label}: illegal causal_role={role}")
+                function = event["function"]
+                if role == "recovery_failure":
+                    check(function in taxonomy["recovery_functions"], f"{label}: illegal recovery function={function}")
+                else:
+                    check(function in taxonomy["root_cause_functions"], f"{label}: illegal function={function}")
+                module = event.get("module")
+                if module is not None:
+                    check(module in taxonomy["modules"], f"{label}: illegal module={module}")
+                mechanism = event.get("mechanism")
+                if mechanism is not None:
+                    check(mechanism in taxonomy["mechanisms"], f"{label}: illegal mechanism={mechanism}")
+                obj = event.get("object")
+                if obj is not None:
+                    check(obj in taxonomy["objects"], f"{label}: illegal object={obj}")
+                if role == "recovery_failure":
+                    check(module is not None, f"{label}: recovery_failure needs a module")
+                    check(mechanism not in precondition_types, f"{label}: recovery_failure cannot use a precondition mechanism")
+                elif function == "E2":
+                    check(module is None, f"{label}: E2 module must be null")
+                    check(mechanism in precondition_types, f"{label}: E2 needs precondition mechanism")
+                elif function == "E1":
+                    check(module in (None, "environment_app"), f"{label}: E1 module must be environment_app or null")
+                    check(mechanism not in precondition_types, f"{label}: E1 cannot use precondition mechanism")
+                else:
+                    check(module is not None, f"{label}: non-external event needs a module")
+                    check(mechanism not in precondition_types, f"{label}: precondition mechanism requires E2")
     read_steps = set(coverage["log_steps_read"])
     check(coverage["total_steps"] == len(steps), "total_steps must count available_steps")
     check(read_steps <= steps, "log_steps_read includes an unavailable step")

@@ -23,7 +23,9 @@
       "id": "gpt56_uipath",
       "framework": "uipath",
       "group": "uipath",
-      "group_aliases": ["ui_path"],
+      "group_aliases": [
+        "ui_path"
+      ],
       "package": "gpt5.6",
       "cases": "cases/unipath_130",
       "annotation": "annotations/UniPath_完整标注.json",
@@ -68,6 +70,17 @@
       "case_depth": 3,
       "annotation": null,
       "builder": "osworld_mobile"
+    },
+    {
+      "id": "osworldv21_agents4_qwen4max_p1",
+      "framework": "agent_s4",
+      "group": "gui_failure_attribution",
+      "package": "*",
+      "cases": "cases",
+      "case_depth": 2,
+      "annotation": null,
+      "builder": "agent_s4",
+      "package_manifest": "manifest.json"
     }
   ]
 }

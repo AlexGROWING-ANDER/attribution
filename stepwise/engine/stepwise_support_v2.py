@@ -7,7 +7,13 @@ STEP_SCHEMA={"type":"object","additionalProperties":False,"required":["step","ve
  "step":{"type":"integer","minimum":1},"verdict":{"enum":["reasonable","error","uncertain"]},
  "summary":{"type":"string","minLength":1},"evidence":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":False,"required":["source_id","phase","locator","observation"],"properties":{
  "source_id":{"type":"string","minLength":1},"phase":{"enum":["before_action","after_action","decision","execution","metadata","final_observation","unknown"]},
- "locator":{"type":"string","minLength":1},"observation":{"type":"string","minLength":1}}}}}}
+ "locator":{"type":"string","minLength":1},"observation":{"type":"string","minLength":1}}}},
+ "causal_events":{"type":"array","items":{"type":"object","additionalProperties":False,"required":["id","causal_role","module","function","mechanism","object","summary","evidence_indexes"],"properties":{
+ "id":{"type":"string","minLength":1},"causal_role":{"enum":["root_cause","recovery_failure","independent_secondary_error","recovered_error"]},
+ "module":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},
+ "function":{"type":"string","minLength":1},"mechanism":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},
+ "object":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"summary":{"type":"string","minLength":1},
+ "evidence_indexes":{"type":"array","minItems":1,"uniqueItems":True,"items":{"type":"integer","minimum":0}}}}}}}
 
 CHECKPOINT_SCHEMA={"type":"object","additionalProperties":False,"required":["schema","case_id","basis","checkpoints"],"properties":{
  "schema":{"const":"case-checkpoint-plan-v1"},"case_id":{"type":"string","minLength":1},
@@ -127,8 +133,9 @@ def maps_step(entry, step):
 def stage_contract(case,protocol,pages,workspace):
     workspace=Path(workspace)
     schema=copy.deepcopy(protocol.wire_schema())
-    for key in ('coverage','evidence','process'):
-        schema['properties'].pop(key);schema['required'].remove(key)
+    for key in ('coverage','evidence','process','causal_events'):
+        schema['properties'].pop(key,None)
+        if key in schema['required']:schema['required'].remove(key)
     goal_schema=schema.get('properties',{}).get('goals',{}).get('items')
     if isinstance(goal_schema,dict):
         for key in ('steps','step_range'):
@@ -152,7 +159,7 @@ def stage_contract(case,protocol,pages,workspace):
     (workspace/'step_judgments').mkdir()
     return index
 
-PROMPT_VERSION = "stepwise-prompt-r8"
+PROMPT_VERSION = "stepwise-prompt-r10"
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts/stepwise_en.txt"
 
 
@@ -186,7 +193,8 @@ def stage_local_preflight(workspace):
 def assemble(workspace,case,receipt,*,write_audit=True,allow_undelivered=False):
     workspace=Path(workspace);schema_validator=Draft202012Validator(STEP_SCHEMA)
     checkpoint_plan,checkpoint_sha,io_events,checkpoint_event=load_submitted_checkpoint_plan(workspace,case)
-    records=[];evidence=[];process=[];catalog={e['source_id']:e for e in case['inventory']}
+    records=[];evidence=[];process=[];causal_events=[];catalog={e['source_id']:e for e in case['inventory']}
+    require_causal_events=case.get('identity',{}).get('framework')=='agent_s4'
     expected={f'step_{step:03d}.json' for step in case['available_steps']}
     actual={p.name for p in (workspace/'step_judgments').glob('step_*.json')}
     if expected!=actual:raise ValueError('Step records missing/unexpected: '+str(sorted(expected^actual)))
@@ -219,9 +227,22 @@ def assemble(workspace,case,receipt,*,write_audit=True,allow_undelivered=False):
             evidence.append({'id':identifier,'source_id':source['source_id'],
               'kind':{'image':'screenshot','log':'module_output','metadata':'metadata'}[source['kind']],
               'step':evidence_step,'phase':observation['phase'],'locator':observation['locator'],'observation':observation['observation']})
+        if require_causal_events and 'causal_events' not in value:
+            raise ValueError(f'step_{step:03d}: agent_s4 step record requires causal_events[]')
+        if require_causal_events and value['verdict']=='error' and not value.get('causal_events'):
+            raise ValueError(f'step_{step:03d}: error verdict requires at least one causal event')
+        for event_index,event in enumerate(value.get('causal_events',[]) if require_causal_events else [],1):
+            indexes=event['evidence_indexes']
+            if any(type(item) is not int or item<0 or item>=len(ids) for item in indexes):
+                raise ValueError(f'step_{step:03d}: causal event evidence_indexes out of range')
+            causal_events.append({'id':f'C{step:02d}_{event_index}','step':step,
+              'causal_role':event['causal_role'],'module':event.get('module'),
+              'function':event['function'],'mechanism':event.get('mechanism'),
+              'object':event.get('object'),'summary':event['summary'],
+              'evidence_ids':[ids[item] for item in indexes]})
         process.append({'start_step':step,'end_step':step,'summary':value['summary'],'evidence_ids':ids});records.append(value)
     projection=json.loads((workspace/'global_summary.json').read_text(encoding='utf-8-sig'))
-    forbidden={'evidence','coverage','process'}&projection.keys()
+    forbidden={'evidence','coverage','process','causal_events'}&projection.keys()
     if forbidden:raise ValueError('Model repeated caller-owned sections: '+str(forbidden))
     align_checkpoint_goals(checkpoint_plan,projection.get('goals'))
     bind_goal_steps(projection['goals'],evidence)
@@ -231,6 +252,7 @@ def assemble(workspace,case,receipt,*,write_audit=True,allow_undelivered=False):
        'log_steps_read':log_steps,'screenshots_viewed':[e['source_id'] for e in case['inventory'] if e['kind']=='image' and e['source'] in delivered],
        'missing':missing,'truncations':[],'unresolved':[],
        'scan_complete':not missing and set(log_steps)==set(case['available_steps'])})
+    if require_causal_events:projection['causal_events']=causal_events
     checkpoint_at=checkpoint_event.get('at')
     first_step_at=_first_event_at(io_events,'step')
     first_derive_at=_first_event_at(io_events,'derive')
@@ -239,7 +261,7 @@ def assemble(workspace,case,receipt,*,write_audit=True,allow_undelivered=False):
         return None if checkpoint_time is None or other_time is None else checkpoint_time<=other_time
     if write_audit:
         audit={
-          'records':len(records),'evidence_items':len(evidence),'process_items':len(process),'applied_additive_revisions':applied_revisions,
+          'records':len(records),'evidence_items':len(evidence),'process_items':len(process),'causal_events':len(causal_events),'applied_additive_revisions':applied_revisions,
           'source_step_mapping':'original inventory only; null image steps preserved','coverage_from_runtime_receipt':True,
           'model_semantic_fields_unchanged':True,'no_prior_prediction_or_gt':True,'post_validator_model_repair':False,
           'checkpoint_plan_sha256':checkpoint_sha,'checkpoint_count':len(checkpoint_plan['checkpoints']),

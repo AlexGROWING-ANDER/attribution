@@ -1,0 +1,605 @@
+{
+  "_meta": {
+    "architecture": "Agent-S4 / Prime Agent / OSWorld 2.1",
+    "schema": "dimensions",
+    "description": "Agent-S4（Prime Agent + Qwen4-max + OSWorld 2.1）桌面 GUI/工具型 Agent 的 Step × Module × Function × Mechanism × Object 失败归因模板；日志依据 claude_trajectory.jsonl、instruction.txt、run_identity.json、toolResult image 与 compaction 事件。",
+    "version": "0.1-trial",
+    "module_evidence": [
+      "claude_trajectory.jsonl: assistant message_end / tool_execution_start / tool_execution_end",
+      "assistant content: text / thinking / toolCall(name, arguments)",
+      "toolResult content: text / image(data, mimeType) / isError",
+      "compaction_start / compaction_end / compactionSummary",
+      "instruction.txt / run_identity.json / step_0.png"
+    ],
+    "boundaries": [
+      "同一 assistant message 中，目标/状态/路径/工具选择错误归 prime_model；具体 IPython 代码、shell 命令或工具参数错误归 tool_agent。",
+      "上游调用正确但工具未执行、报错、超时或 step limit 归 prime_runtime；OSWorld/App 自身异常归 environment_app/E1。",
+      "compaction 机制本身丢失信息归 prime_runtime；模型忽略已保留的摘要或错误使用上下文归 prime_model/F8。",
+      "E1 的 responsible_actor 使用 app 或 environment，module 填 environment_app；E2 的 module 必须为 null，actor=precondition。",
+      "step limit 只是终止条件，单独达到上限不构成根因；应追溯导致步数耗尽的具体错误。"
+    ],
+    "causal_events": "agent_s4 的每个 step record 必须包含 causal_events[]。只在某一步引入新的、可独立纠正、影响后续执行的失败机制时记录；已有错误导致的下游行为是 propagation，最终的错点击/错页面/任务失败是 manifestation，不重复标注。",
+    "causal_roles": {
+      "root_cause": "初始独立根因；最多一个，对应最终 Initial 主因。",
+      "recovery_failure": "初始错误之后独立的检测/诊断/计划/采纳/执行失败；Function 使用 R1-R5。",
+      "independent_secondary_error": "不是根因传播的新独立错误，影响后续执行，可单独纠正。",
+      "recovered_error": "曾发生但后来被恢复的独立错误；保留记录，不作为最终主因。"
+    }
+  },
+  "zh": {
+    "modules": {
+      "prime_model": {
+        "label": "Prime Model（模型决策）",
+        "description": "Prime 主模型：读取任务、截图和工具输出，完成目标理解、状态判断、规划、工具选择、验证与终止；不直接负责工具执行。"
+      },
+      "tool_agent": {
+        "label": "Tool Agent（工具/代码生成）",
+        "description": "模型生成的具体工具调用、IPython 代码、shell 命令、浏览器/atree 调用及参数；负责把语义动作表达为可执行调用。"
+      },
+      "prime_runtime": {
+        "label": "Prime Runtime（运行/调度）",
+        "description": "Prime Agent runtime、IPython kernel、step runner、session 与 compaction：执行工具调用、返回结果、处理超时/step limit/上下文压缩；不替模型选择目标。"
+      },
+      "gui_interface": {
+        "label": "GUI Interface（Shadow 界面/控制）",
+        "description": "shadow interface 的截图、accessibility tree、键鼠、浏览器与坐标适配；负责把控制指令落到桌面/浏览器并返回观察。"
+      },
+      "environment_app": {
+        "label": "Environment / OSWorld（环境／应用）",
+        "description": "OSWorld 2.1 VM、桌面环境、App、网站、任务素材与用户模拟器等外部条件。用于 Initial Function E1；不是模型内部模块。"
+      }
+    },
+    "root_cause_functions": {
+      "F1": {
+        "label": "F1: Perception / Observation",
+        "description": "读取截图、accessibility tree、浏览器或工具输出时，漏看、误读或未实际获取可见信息。",
+        "include": "漏掉弹窗/控件/文字；把截图中不存在的状态当作已看到；忽略 toolResult 的图片或文本；atree/browser 返回后未使用。",
+        "exclude": "信息已正确获取，但对当前状态推断错误 → State Estimation；单纯没有调用截图但后续基于正确工具输出 → 不一定是 Perception。"
+      },
+      "F2": {
+        "label": "F2: State Estimation",
+        "description": "对桌面、页面、App、任务进度或工具执行后的状态推断错误。",
+        "include": "误以为命令已执行；误以为页面已切换；误判筛选/登录/完成状态；错误估计剩余步骤。",
+        "exclude": "专门判断刚才动作是否成功出错 → Verification；目标本身理解错 → Goal Understanding。"
+      },
+      "F3": {
+        "label": "F3: Goal / Constraint Understanding",
+        "description": "对任务目标、范围、数量、来源、交付条件或是否允许询问用户理解错误。",
+        "include": "误解任务对象/数量/顺序；遗漏文件路径、保存位置、格式等约束；把用户约束改写为别的目标。",
+        "exclude": "目标正确但策略或下一步错误 → Planning；目标正确但工具参数错 → Action Formulation。"
+      },
+      "F4": {
+        "label": "F4: Planning / Decision Making",
+        "description": "目标与状态基本正确，但选择错误的子目标、路径、工具或下一步操作。",
+        "include": "选错工具/接口；走错页面或功能路径；错误分解任务；应继续搜索却提前终止；反复无效策略。",
+        "exclude": "目标/状态本身错误；正确工具但参数写错 → Action Formulation；工具正确但未执行 → Runtime Execution。"
+      },
+      "F5": {
+        "label": "F5: Target Grounding",
+        "description": "语义目标正确，但映射到错误的 GUI 元素、坐标、DOM/atree 节点或浏览器对象。",
+        "include": "想点“保存”却点到“关闭”；坐标落在错误控件；浏览器 selector/DOM 节点选错；多个相似元素选错。",
+        "exclude": "目标元素正确但动作类型/参数错误 → Action Formulation；坐标正确但界面适配层缩放/下发错 → Runtime Execution。"
+      },
+      "F6": {
+        "label": "F6: Action / Code Formulation",
+        "description": "目标正确，但 IPython 代码、shell 命令、工具参数、文本、路径、URL 或动作类型/参数构造错误。",
+        "include": "Python/shell 语法错误；命令路径/参数错误；输入文本错误；键鼠动作类型或参数错误；工具调用缺字段。",
+        "exclude": "代码/命令正确但 runtime 未执行或执行失真 → Runtime Execution；语义目标选错 → Planning/Grounding。"
+      },
+      "F7": {
+        "label": "F7: Verification / Outcome Assessment",
+        "description": "对工具执行是否成功、页面是否变化或任务是否完成判断错误。",
+        "include": "命令报错却认为成功；页面未变化却判定已完成；把空结果当作目标达成；未检查 exitCode/错误输出。",
+        "exclude": "应检查且有机会但完全跳过 → 结合 Mechanism missing_verification；目标/状态理解错 → F2/F3。"
+      },
+      "F8": {
+        "label": "F8: Memory / Context",
+        "description": "跨步记忆、compaction、session continuation 或对话上下文导致关键状态、约束或进度丢失/误用。",
+        "include": "compaction 后忘记已完成步骤；沿用旧截图/旧状态；session 续接丢失任务约束；错误记忆用户要求。",
+        "exclude": "当前即时页面信息读错 → Perception/State Estimation；compaction 机制本身丢信息 → prime_runtime；模型正常使用可见历史但判断错 → 对应语义层。"
+      },
+      "F9": {
+        "label": "F9: Runtime / Tool Execution",
+        "description": "上游调用正确，但 Prime runtime、IPython kernel、工具、step runner 或 GUI 控制层未忠实执行，或超时、崩溃、step limit。",
+        "include": "tool_execution_end 报错；bash exitCode 非零；kernel 崩溃/超时；工具未执行；step limit 截断；坐标换算或截图适配失败。",
+        "exclude": "代码/命令本身语法或参数错误 → Action/Code Formulation；环境/App 自身异常 → Environment；单独达到 step limit 不是根因，应追溯导致步数耗尽的具体错误。"
+      },
+      "E1": {
+        "label": "E1: Environment / App Behavior",
+        "description": "Agent 的观察、决策与调用基本正确，但 OSWorld/App/网站/VM 对正确操作异常响应。",
+        "include": "App 无响应；页面异常跳转；网络/服务错误；VM 或桌面环境故障；任务素材异常。",
+        "exclude": "账号/权限/内容/选项/匹配结果等前置不满足 → E2；上游代码或坐标错误仍按对应 F 类。"
+      },
+      "E2": {
+        "label": "E2: Task Precondition（预置问题）",
+        "description": "Task preconditions. Module=null; Mechanism=precondition type.",
+        "include": "账号／权限限制；目标内容不足；指定功能／选项不可用；无符合条件的结果；容量／业务规则限制",
+        "exclude": "App 真正异常仍用 E1；模型独立错误按对应 F 类；通信门控未放行及需人工准备的登录等只记录为预置事实，不改变任务是否完成的判定"
+      }
+    },
+    "recovery_functions": {
+      "R1": {
+        "label": "R1: Detection Failure",
+        "description": "存在可观察异常和恢复机会，但模型没有意识到已经发生错误。",
+        "include": "工具报错/非零 exitCode/页面未变化/截图异常，却被当作正常；明显偏离目标但没有触发恢复。",
+        "exclude": "已经知道有异常，但不知道异常为什么发生 → Diagnosis Failure。"
+      },
+      "R2": {
+        "label": "R2: Diagnosis Failure",
+        "description": "已检测到异常，但错误理解异常来源、当前真实状态或失败原因。",
+        "include": "把工具语法错误误判为网络问题；把坐标错误误判为页面加载慢；把空结果误判为目标已完成。",
+        "exclude": "原因已经判断正确，但恢复策略错误 → Recovery Planning Failure。"
+      },
+      "R3": {
+        "label": "R3: Recovery Planning Failure",
+        "description": "错误已经被正确识别/诊断，但生成的恢复策略不正确或不足以消除错误。",
+        "include": "重复同一失败命令；不换工具/接口；应回滚却不回滚；反复执行无效 recovery。",
+        "exclude": "恢复策略本身正确，但后续模型未采用正确信号 → Feedback Integration；策略正确但工具执行失败 → Recovery Execution。"
+      },
+      "R4": {
+        "label": "R4: Feedback Integration / Adoption Failure",
+        "description": "正确的异常反馈、工具结果或恢复信号已经产生，但后续模型决策没有正确采用。",
+        "include": "tool_execution_end 已报错，模型仍按成功继续；stderr/exitCode 已显示失败，模型继续原命令；compaction 摘要已保留约束但后续忽略。",
+        "exclude": "运行时本身没有检测到错误 → Detection Failure；已经采用正确反馈但恢复动作执行失败 → Recovery Execution。"
+      },
+      "R5": {
+        "label": "R5: Recovery Execution Failure",
+        "description": "恢复方案与目标基本正确，但具体恢复操作没有被正确实现。",
+        "include": "正确恢复目标选定后坐标/selector 执行错误；工具调用参数正确但 runtime 未执行；正确修复命令被 shell/IPython 执行失败。",
+        "exclude": "恢复策略本身错误 → Recovery Planning Failure。"
+      }
+    },
+    "mechanisms": {
+      "missing_verification": {
+        "label": "Missing Verification",
+        "description": "系统未对操作结果进行验证"
+      },
+      "insufficient_verification": {
+        "label": "Insufficient Verification",
+        "description": "验证存在但不充分，遗漏关键信号"
+      },
+      "incorrect_inference": {
+        "label": "Incorrect Inference",
+        "description": "基于正确信息推导出错误结论"
+      },
+      "incorrect_assumption": {
+        "label": "Incorrect Assumption",
+        "description": "在没有充分证据的情况下做出错误假设"
+      },
+      "incomplete_information_use": {
+        "label": "Incomplete Information Use",
+        "description": "未使用所有可用信息进行决策"
+      },
+      "stale_information": {
+        "label": "Stale Information",
+        "description": "使用过时信息导致决策错误"
+      },
+      "information_inconsistency": {
+        "label": "Information Inconsistency",
+        "description": "不同来源信息之间存在矛盾未解决"
+      },
+      "premature_commitment": {
+        "label": "Premature Commitment",
+        "description": "在信息不足时过早做出确定性判断"
+      },
+      "corrective_feedback_ignored": {
+        "label": "Corrective Feedback Ignored",
+        "description": "正确的纠正反馈被忽略"
+      },
+      "feedback_misinterpreted": {
+        "label": "Feedback Misinterpreted",
+        "description": "环境或模块反馈被错误解读"
+      },
+      "missing_update": {
+        "label": "Missing Update",
+        "description": "状态变化后内存未更新"
+      },
+      "incorrect_update": {
+        "label": "Incorrect Update",
+        "description": "内存状态被错误更新"
+      },
+      "missing_cross_module_communication": {
+        "label": "Missing Cross-Module Communication",
+        "description": "模块间缺少必要的信息传递"
+      },
+      "incorrect_cross_module_transfer": {
+        "label": "Incorrect Cross-Module Information Transfer",
+        "description": "模块间信息传递错误"
+      },
+      "invalid_action_parameterization": {
+        "label": "Invalid Action Parameterization",
+        "description": "动作参数生成无效"
+      },
+      "execution_mismatch": {
+        "label": "Execution Mismatch",
+        "description": "动作指令与执行结果不匹配"
+      },
+      "environment_abnormality": {
+        "label": "Environment Abnormality",
+        "description": "环境或应用行为异常"
+      },
+      "novel_mechanism": {
+        "label": "Novel Mechanism（新机制）",
+        "description": "现有 canonical mechanism 无法表达其核心 causal mechanism。需在 explanation 中描述。"
+      },
+      "account_permission": {
+        "label": "账号／权限限制",
+        "description": "仅与Initial Function E2搭配，描述可证实的预置限制，不表示模型模块犯错"
+      },
+      "insufficient_content": {
+        "label": "目标内容不足",
+        "description": "仅与Initial Function E2搭配，描述可证实的预置限制，不表示模型模块犯错"
+      },
+      "unavailable_option": {
+        "label": "指定功能／选项不可用",
+        "description": "仅与Initial Function E2搭配，描述可证实的预置限制，不表示模型模块犯错"
+      },
+      "no_matching_result": {
+        "label": "无符合条件的结果",
+        "description": "仅与Initial Function E2搭配，描述可证实的预置限制，不表示模型模块犯错"
+      },
+      "capacity_business_limit": {
+        "label": "容量／业务规则限制",
+        "description": "仅与Initial Function E2搭配，描述可证实的预置限制，不表示模型模块犯错"
+      },
+      "ambiguity_not_resolved": {
+        "label": "Ambiguity Not Resolved",
+        "description": "面对歧义未进行澄清"
+      },
+      "unverified_visual_claim": {
+        "label": "Unverified Visual Claim（未核验的视觉断言）",
+        "description": "未实际获取/查看截图或工具图像，却把推断当作可见事实。"
+      },
+      "ignored_execution_feedback": {
+        "label": "Ignored Execution Feedback（忽略执行反馈）",
+        "description": "工具返回错误、stderr、空结果或 exitCode 后，后续决策没有采用该信号。"
+      },
+      "context_information_loss": {
+        "label": "Context Information Loss（上下文信息丢失）",
+        "description": "compaction、session 续接或上下文裁剪导致关键状态、约束或进度丢失。"
+      },
+      "command_syntax_error": {
+        "label": "Command / Code Syntax Error（命令或代码语法错误）",
+        "description": "Python、shell、命令语法、转义或路径拼接错误导致执行失败。"
+      },
+      "tool_lifecycle_failure": {
+        "label": "Tool Lifecycle Failure（工具生命周期失败）",
+        "description": "工具超时、kernel 崩溃、step limit、执行中断或未返回结果。"
+      },
+      "wrong_tool_selection": {
+        "label": "Wrong Tool Selection（工具选择错误）",
+        "description": "目标与状态基本正确，但选错工具、接口或执行通道。"
+      },
+      "invalid_tool_call_format": {
+        "label": "Invalid Tool Call Format（工具调用格式错误）",
+        "description": "工具调用/动作结构不合法或缺少必需字段，导致无法解析；合法参数值错误仍用参数机制。"
+      }
+    },
+    "objects": {
+      "page_state": {
+        "label": "Page State（页面状态）"
+      },
+      "progress_state": {
+        "label": "Progress State（任务进度状态）"
+      },
+      "state_transition": {
+        "label": "State Transition（状态转换）"
+      },
+      "target_widget": {
+        "label": "Target Widget（目标控件）"
+      },
+      "task_completion_state": {
+        "label": "Task Completion State（任务完成状态）"
+      },
+      "memory_item": {
+        "label": "Memory Item（记忆条目）"
+      },
+      "corrective_feedback": {
+        "label": "Corrective Feedback（纠正反馈）"
+      },
+      "user_constraint": {
+        "label": "User Constraint（用户约束）"
+      },
+      "action_parameter": {
+        "label": "Action Parameter（动作参数）"
+      },
+      "other": {
+        "label": "Other（其他）"
+      },
+      "tool_invocation": {
+        "label": "Tool Invocation（工具调用）"
+      },
+      "tool_output": {
+        "label": "Tool Output（工具输出）"
+      },
+      "context_state": {
+        "label": "Context State（上下文状态）"
+      },
+      "environment_state": {
+        "label": "Environment State（环境状态）"
+      },
+      "file_system_state": {
+        "label": "File System State（文件系统状态）"
+      }
+    }
+  },
+  "en": {
+    "modules": {
+      "prime_model": {
+        "label": "Prime Model",
+        "description": "Prime main model: reads the task, screenshots, and tool outputs; handles goal understanding, state estimation, planning, tool selection, verification, and termination. It does not execute tools itself."
+      },
+      "tool_agent": {
+        "label": "Tool Agent",
+        "description": "Model-generated tool calls, IPython code, shell commands, browser/atree calls, and arguments; turns semantic actions into executable invocations."
+      },
+      "prime_runtime": {
+        "label": "Prime Runtime",
+        "description": "Prime Agent runtime, IPython kernel, step runner, session, and compaction: executes tool calls, returns results, and handles timeouts, step limits, and context compaction. It does not choose goals."
+      },
+      "gui_interface": {
+        "label": "GUI Interface",
+        "description": "Shadow-interface screenshot, accessibility tree, keyboard/mouse, browser, and coordinate adapters; applies control commands to the desktop/browser and returns observations."
+      },
+      "environment_app": {
+        "label": "Environment / OSWorld",
+        "description": "OSWorld 2.1 VM, desktop environment, apps, websites, task assets, and user simulator. Used with Initial Function E1; not an internal model module."
+      }
+    },
+    "root_cause_functions": {
+      "F1": {
+        "label": "F1: Perception / Observation",
+        "description": "Failure to acquire, recognize, or actually inspect visible information from screenshots, accessibility trees, browsers, or tool outputs.",
+        "include": "Missed popup/widget/text; treating inferred content as seen; ignoring toolResult image/text; not using atree/browser output.",
+        "exclude": "Information was acquired correctly but the inferred state is wrong -> State Estimation; not taking a screenshot while relying on correct tool output is not necessarily Perception."
+      },
+      "F2": {
+        "label": "F2: State Estimation",
+        "description": "Wrong inference about the desktop, page, app, task progress, or post-execution state.",
+        "include": "Assuming a command ran; assuming navigation happened; misjudging filter/login/completion state; wrong remaining-step estimate.",
+        "exclude": "Wrong judgment about whether the last action succeeded -> Verification; wrong goal -> Goal Understanding."
+      },
+      "F3": {
+        "label": "F3: Goal / Constraint Understanding",
+        "description": "Misunderstanding of task goals, scope, quantity, source, delivery conditions, or whether asking the user is allowed.",
+        "include": "Wrong object/quantity/order; missing path, save location, or format constraints; silently rewriting the user goal.",
+        "exclude": "Correct goal but wrong strategy/next step -> Planning; correct goal but wrong tool arguments -> Action Formulation."
+      },
+      "F4": {
+        "label": "F4: Planning / Decision Making",
+        "description": "Goal and state are basically correct, but the wrong subgoal, path, tool, or next operation is selected.",
+        "include": "Wrong tool/interface; wrong page or feature path; bad task decomposition; premature termination; repeated ineffective strategy.",
+        "exclude": "Wrong goal/state; correct tool but wrong arguments -> Action Formulation; correct tool but not executed -> Runtime Execution."
+      },
+      "F5": {
+        "label": "F5: Target Grounding",
+        "description": "Correct semantic target is mapped to the wrong GUI element, coordinate, DOM/atree node, or browser object.",
+        "include": "Clicking close instead of save; coordinate on wrong widget; wrong browser selector/DOM node; wrong choice among similar elements.",
+        "exclude": "Correct element but wrong action type/parameters -> Action Formulation; correct coordinates but adapter scaling/dispatch is wrong -> Runtime Execution."
+      },
+      "F6": {
+        "label": "F6: Action / Code Formulation",
+        "description": "Correct target but wrong IPython code, shell command, tool arguments, text, path, URL, or action type/parameters.",
+        "include": "Python/shell syntax error; wrong command path/arguments; wrong input text; wrong keyboard/mouse action or parameters; missing tool-call fields.",
+        "exclude": "Code/command correct but runtime did not execute or distorted execution -> Runtime Execution; wrong semantic target -> Planning/Grounding."
+      },
+      "F7": {
+        "label": "F7: Verification / Outcome Assessment",
+        "description": "Wrong judgment about whether a tool execution succeeded, the page changed, or the task completed.",
+        "include": "Treating an error as success; declaring completion without a page change; treating empty output as done; not checking exitCode/errors.",
+        "exclude": "Skipping verification entirely with an opportunity -> use missing_verification; wrong goal/state -> F2/F3."
+      },
+      "F8": {
+        "label": "F8: Memory / Context",
+        "description": "Cross-step memory, compaction, session continuation, or conversation context causes key state, constraints, or progress to be lost or misused.",
+        "include": "Forgetting completed steps after compaction; reusing stale screenshots/state; losing task constraints across sessions; wrong remembered user request.",
+        "exclude": "Misreading the current page -> Perception/State Estimation; compaction itself loses information -> prime_runtime; normal use of visible history but wrong judgment -> corresponding semantic layer."
+      },
+      "F9": {
+        "label": "F9: Runtime / Tool Execution",
+        "description": "Upstream invocation is correct, but Prime runtime, IPython kernel, tools, step runner, or GUI control layer fails to execute faithfully, or times out/crashes/reaches step limit.",
+        "include": "tool_execution_end error; non-zero bash exitCode; kernel crash/timeout; tool not executed; step limit; coordinate transform or screenshot adapter failure.",
+        "exclude": "Code/command itself has syntax or argument errors -> Action/Code Formulation; app/environment itself is abnormal -> Environment; reaching the step limit alone is not a root cause—trace the concrete error that exhausted the budget."
+      },
+      "E1": {
+        "label": "E1: Environment / App Behavior",
+        "description": "Agent observation, decision, and invocation are basically correct, but OSWorld/App/website/VM responds abnormally to a correct operation.",
+        "include": "App unresponsive; unexpected navigation; network/service error; VM or desktop failure; abnormal task assets.",
+        "exclude": "Account/permission/content/option/no-matching-result preconditions -> E2; upstream code or coordinate errors remain under the corresponding F category."
+      },
+      "E2": {
+        "label": "E2: Task Precondition",
+        "description": "Task preconditions. Module=null; Mechanism=precondition type.",
+        "include": "Account or permission restrictions; insufficient content; required feature/option unavailable; no matching result; capacity/business rule restriction",
+        "exclude": "Real app abnormality remains E1; independent model errors use the corresponding F category; communication gating and human-prepared login are recorded as facts, not completion decisions."
+      }
+    },
+    "recovery_functions": {
+      "R1": {
+        "label": "R1: Detection Failure",
+        "description": "An observable anomaly and a recovery opportunity exist, but the model does not realize an error occurred.",
+        "include": "Treats a tool error, non-zero exitCode, unchanged page, or abnormal screenshot as normal; no recovery despite clear deviation.",
+        "exclude": "Knows an anomaly exists but not why -> Diagnosis Failure."
+      },
+      "R2": {
+        "label": "R2: Diagnosis Failure",
+        "description": "Anomaly detected, but its source, the true state, or the failure cause is misdiagnosed.",
+        "include": "Treats a tool syntax error as a network issue; treats a wrong coordinate as slow page loading; treats empty output as task completion.",
+        "exclude": "Cause correctly identified but recovery strategy is wrong -> Recovery Planning Failure."
+      },
+      "R3": {
+        "label": "R3: Recovery Planning Failure",
+        "description": "Error is correctly identified/diagnosed, but the generated recovery strategy is wrong or insufficient.",
+        "include": "Repeats the same failing command; does not switch tools/interfaces; fails to roll back; repeats ineffective recovery.",
+        "exclude": "Strategy is correct but later model decisions ignore the signal -> Feedback Integration; strategy correct but tool execution fails -> Recovery Execution."
+      },
+      "R4": {
+        "label": "R4: Feedback Integration / Adoption Failure",
+        "description": "Correct anomaly feedback, tool result, or recovery signal exists, but later model decisions do not adopt it.",
+        "include": "tool_execution_end reports an error but the model continues as success; stderr/exitCode shows failure but the same command continues; compaction summary retains a constraint but it is ignored.",
+        "exclude": "Runtime itself did not detect the error -> Detection Failure; feedback adopted but recovery action execution failed -> Recovery Execution."
+      },
+      "R5": {
+        "label": "R5: Recovery Execution Failure",
+        "description": "Recovery plan and target are basically correct, but the concrete recovery operation is not correctly implemented.",
+        "include": "Correct recovery target but wrong coordinate/selector execution; correct tool arguments but runtime did not execute; correct repair command fails in shell/IPython.",
+        "exclude": "Recovery strategy itself is wrong -> Recovery Planning Failure."
+      }
+    },
+    "mechanisms": {
+      "missing_verification": {
+        "label": "Missing Verification"
+      },
+      "insufficient_verification": {
+        "label": "Insufficient Verification"
+      },
+      "incorrect_inference": {
+        "label": "Incorrect Inference"
+      },
+      "incorrect_assumption": {
+        "label": "Incorrect Assumption"
+      },
+      "incomplete_information_use": {
+        "label": "Incomplete Information Use"
+      },
+      "stale_information": {
+        "label": "Stale Information"
+      },
+      "information_inconsistency": {
+        "label": "Information Inconsistency"
+      },
+      "premature_commitment": {
+        "label": "Premature Commitment"
+      },
+      "corrective_feedback_ignored": {
+        "label": "Corrective Feedback Ignored"
+      },
+      "feedback_misinterpreted": {
+        "label": "Feedback Misinterpreted"
+      },
+      "missing_update": {
+        "label": "Missing Update"
+      },
+      "incorrect_update": {
+        "label": "Incorrect Update"
+      },
+      "missing_cross_module_communication": {
+        "label": "Missing Cross-Module Communication"
+      },
+      "incorrect_cross_module_transfer": {
+        "label": "Incorrect Cross-Module Information Transfer"
+      },
+      "invalid_action_parameterization": {
+        "label": "Invalid Action Parameterization"
+      },
+      "execution_mismatch": {
+        "label": "Execution Mismatch"
+      },
+      "environment_abnormality": {
+        "label": "Environment Abnormality"
+      },
+      "novel_mechanism": {
+        "label": "Novel Mechanism",
+        "description": "For mechanisms not covered by canonical set"
+      },
+      "account_permission": {
+        "label": "Account / Permission Restriction",
+        "description": "Used with Initial Function E2 only; describes an evidenced prerequisite restriction, not a model-module failure."
+      },
+      "insufficient_content": {
+        "label": "Insufficient Target Content",
+        "description": "Used with Initial Function E2 only; describes an evidenced prerequisite restriction, not a model-module failure."
+      },
+      "unavailable_option": {
+        "label": "Required Feature / Option Unavailable",
+        "description": "Used with Initial Function E2 only; describes an evidenced prerequisite restriction, not a model-module failure."
+      },
+      "no_matching_result": {
+        "label": "No Matching Result",
+        "description": "Used with Initial Function E2 only; describes an evidenced prerequisite restriction, not a model-module failure."
+      },
+      "capacity_business_limit": {
+        "label": "Capacity / Business Rule Restriction",
+        "description": "Used with Initial Function E2 only; describes an evidenced prerequisite restriction, not a model-module failure."
+      },
+      "ambiguity_not_resolved": {
+        "label": "Ambiguity Not Resolved"
+      },
+      "unverified_visual_claim": {
+        "label": "Unverified Visual Claim",
+        "description": "Treats an inference as visible fact without actually acquiring or viewing the screenshot/tool image."
+      },
+      "ignored_execution_feedback": {
+        "label": "Ignored Execution Feedback",
+        "description": "Later decisions do not use tool errors, stderr, empty results, or exitCode."
+      },
+      "context_information_loss": {
+        "label": "Context Information Loss",
+        "description": "Compaction, session continuation, or context pruning loses key state, constraints, or progress."
+      },
+      "command_syntax_error": {
+        "label": "Command / Code Syntax Error",
+        "description": "Python, shell, command syntax, escaping, or path concatenation error prevents execution."
+      },
+      "tool_lifecycle_failure": {
+        "label": "Tool Lifecycle Failure",
+        "description": "Tool timeout, kernel crash, step limit, interrupted execution, or missing result."
+      },
+      "wrong_tool_selection": {
+        "label": "Wrong Tool Selection",
+        "description": "Goal and state are basically correct, but the wrong tool, interface, or execution channel is selected."
+      },
+      "invalid_tool_call_format": {
+        "label": "Invalid Tool Call Format",
+        "description": "Tool-call/action structure is invalid or missing required fields and cannot be parsed; valid arguments with wrong values remain parameter errors."
+      }
+    },
+    "objects": {
+      "page_state": {
+        "label": "Page State"
+      },
+      "progress_state": {
+        "label": "Progress State"
+      },
+      "state_transition": {
+        "label": "State Transition"
+      },
+      "target_widget": {
+        "label": "Target Widget"
+      },
+      "task_completion_state": {
+        "label": "Task Completion State"
+      },
+      "memory_item": {
+        "label": "Memory Item"
+      },
+      "corrective_feedback": {
+        "label": "Corrective Feedback"
+      },
+      "user_constraint": {
+        "label": "User Constraint"
+      },
+      "action_parameter": {
+        "label": "Action Parameter"
+      },
+      "other": {
+        "label": "Other"
+      },
+      "tool_invocation": {
+        "label": "Tool Invocation"
+      },
+      "tool_output": {
+        "label": "Tool Output"
+      },
+      "context_state": {
+        "label": "Context State"
+      },
+      "environment_state": {
+        "label": "Environment State"
+      },
+      "file_system_state": {
+        "label": "File System State"
+      }
+    }
+  }
+}
