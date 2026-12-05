@@ -642,6 +642,93 @@ class BootstrapTests(unittest.TestCase):
                 cases, entries, self.root / "oracle.json", "0" * 64,
             )
 
+    def test_oracle_directory_binds_each_case_to_its_own_json(self):
+        oracle_root = self.root / "oracles"
+        entries = {
+            "003": {
+                "dataset": "osworld_2.1",
+                "task_id": "003",
+                "oracle_final": "Task 003 complete",
+                "checkpoints": [{"id": "C1", "point": "task 003", "expected": "done"}],
+            },
+            "004": {
+                "dataset": "osworld_2.1",
+                "task_id": "004",
+                "oracle_final": "Task 004 complete",
+                "checkpoints": [{"id": "C1", "point": "task 004", "expected": "done"}],
+            },
+            "032": {
+                "dataset": "osworld_2.1",
+                "task_id": "032",
+                "oracle_final": "Task 032 complete",
+                "checkpoints": [{"id": "C1", "point": "task 032", "expected": "done"}],
+            },
+        }
+        for task_id, entry in entries.items():
+            path = oracle_root / "osworld_2.1" / task_id / "oracle.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(entry), encoding="utf-8")
+
+        loaded, oracle_input = self.bootstrap.load_oracle(oracle_root)
+        self.assertEqual(oracle_input["kind"], "directory")
+        self.assertEqual(len(oracle_input["files"]), 3)
+        self.assertEqual(
+            [item["relative"] for item in oracle_input["files"]],
+            [
+                "osworld_2.1/003/oracle.json",
+                "osworld_2.1/004/oracle.json",
+                "osworld_2.1/032/oracle.json",
+            ],
+        )
+        cases = [
+            {
+                "case_id": f"case_{task_id}",
+                "identity": {
+                    "id": f"case_{task_id}",
+                    "task_id": task_id,
+                    "instruction": f"Task {task_id}",
+                },
+            }
+            for task_id in ("003", "004", "032")
+        ]
+        summary = self.bootstrap.bind_oracle_to_cases(
+            cases, loaded, oracle_root, oracle_input["sha256"],
+            entry_sources=oracle_input["entry_sources"],
+        )
+
+        self.assertEqual(summary["matched_cases"], 3)
+        self.assertEqual(summary["unmatched_cases"], [])
+        for case, task_id in zip(cases, ("003", "004", "032")):
+            self.assertEqual(case["oracle"]["task_id"], task_id)
+            self.assertEqual(
+                case["oracle"]["source_set"], str(oracle_root.resolve()),
+            )
+            self.assertEqual(
+                Path(case["oracle"]["source"]),
+                (oracle_root / "osworld_2.1" / task_id / "oracle.json").resolve(),
+            )
+
+    def test_oracle_directory_rejects_duplicate_task_ids(self):
+        oracle_root = self.root / "oracles"
+        for directory in ("first", "second"):
+            path = oracle_root / directory / "oracle.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({
+                "dataset": "osworld_2.1",
+                "task_id": "003",
+                "oracle_final": "duplicate",
+                "checkpoints": [],
+            }), encoding="utf-8")
+
+        with self.assertRaisesRegex(ValueError, "duplicate task_id 003"):
+            self.bootstrap.load_oracle(oracle_root)
+
+    def test_oracle_directory_requires_json_files(self):
+        oracle_root = self.root / "empty-oracles"
+        oracle_root.mkdir()
+        with self.assertRaisesRegex(ValueError, "contains no JSON files"):
+            self.bootstrap.load_oracle(oracle_root)
+
     def test_prepare_binds_optional_oracle_into_manifest(self):
         mobile = self.package(
             "mobile_Agent_v3", "gpt5.6", "cases/converted_121cases",

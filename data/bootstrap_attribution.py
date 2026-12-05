@@ -327,16 +327,88 @@ def _oracle_entries(value) -> list[dict]:
     return entries
 
 
-def load_oracle(path: Path) -> tuple[list[dict], str]:
-    path = Path(path).expanduser().resolve()
-    if not path.is_file():
-        raise ValueError("Oracle JSON path is not a file: " + str(path))
+def _load_oracle_file(path: Path) -> tuple[list[dict], str]:
     payload = path.read_bytes()
     try:
         value = json.loads(payload.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("Oracle JSON is not valid UTF-8 JSON: " + str(path)) from exc
     return _oracle_entries(value), hashlib.sha256(payload).hexdigest()
+
+
+def _oracle_set_digest(files: list[dict]) -> str:
+    digest = hashlib.sha256()
+    for item in files:
+        digest.update(item["relative"].encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(item["sha256"].encode("ascii"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def load_oracle(path: Path) -> tuple[list[dict], dict]:
+    """Load a task aggregate JSON or a directory of per-task Oracle JSON files."""
+    path = Path(path).expanduser().resolve()
+    if not path.exists():
+        raise ValueError("Oracle input does not exist: " + str(path))
+    if path.is_file():
+        entries, source_sha256 = _load_oracle_file(path)
+        source = {
+            "path": str(path),
+            "relative": path.name,
+            "sha256": source_sha256,
+        }
+        return entries, {
+            "schema": "oracle-input-set-v1",
+            "kind": "file",
+            "path": str(path),
+            "sha256": source_sha256,
+            "files": [source],
+            "entry_sources": [source for _ in entries],
+        }
+    if not path.is_dir():
+        raise ValueError("Oracle input is neither a file nor a directory: " + str(path))
+
+    files = sorted(
+        (candidate for candidate in path.rglob("*.json") if candidate.is_file()),
+        key=lambda candidate: candidate.relative_to(path).as_posix().casefold(),
+    )
+    if not files:
+        raise ValueError("Oracle directory contains no JSON files: " + str(path))
+
+    entries = []
+    entry_sources = []
+    sources = []
+    seen_task_ids = {}
+    for file_path in files:
+        file_entries, source_sha256 = _load_oracle_file(file_path)
+        source = {
+            "path": str(file_path),
+            "relative": file_path.relative_to(path).as_posix(),
+            "sha256": source_sha256,
+            "tasks": len(file_entries),
+        }
+        sources.append(source)
+        for entry in file_entries:
+            task_id = entry.get("task_id")
+            if isinstance(task_id, str) and task_id:
+                previous = seen_task_ids.get(task_id)
+                if previous is not None:
+                    raise ValueError(
+                        "Oracle directory contains duplicate task_id "
+                        f"{task_id}: {previous} and {source['relative']}"
+                    )
+                seen_task_ids[task_id] = source["relative"]
+            entries.append(entry)
+            entry_sources.append(source)
+    return entries, {
+        "schema": "oracle-input-set-v1",
+        "kind": "directory",
+        "path": str(path),
+        "sha256": _oracle_set_digest(sources),
+        "files": sources,
+        "entry_sources": entry_sources,
+    }
 
 
 def _case_ordinal(case: dict) -> int | None:
@@ -400,8 +472,11 @@ def _oracle_candidates(case: dict, entries: list[dict], entry_texts: list[str],
 
 
 def bind_oracle_to_cases(cases: list[dict], entries: list[dict], source: Path,
-                         source_sha256: str) -> dict:
+                         source_sha256: str,
+                         entry_sources: list[dict] | None = None) -> dict:
     source = Path(source).expanduser().resolve()
+    if entry_sources is not None and len(entry_sources) != len(entries):
+        raise ValueError("Oracle entry source count differs from its task count")
     entry_texts = [_normalized_oracle_text(entry.get("intent", "")) for entry in entries]
     case_texts = [_normalized_oracle_text(_case_intent(case)) for case in cases]
     groups: dict[str, list[int]] = {}
@@ -460,10 +535,15 @@ def bind_oracle_to_cases(cases: list[dict], entries: list[dict], source: Path,
             )
         used[entry_index] = str(case.get("case_id"))
         entry_sha256 = _digest_text(_canonical_json(entry))
+        entry_source = entry_sources[entry_index] if entry_sources is not None else None
+        case_source = Path(entry_source["path"]).resolve() if entry_source else source
+        case_source_sha256 = entry_source["sha256"] if entry_source else source_sha256
         case["oracle"] = {
             "schema": ORACLE_SCHEMA,
-            "source": str(source),
-            "source_sha256": source_sha256,
+            "source": str(case_source),
+            "source_sha256": case_source_sha256,
+            "source_set": str(source),
+            "source_set_sha256": source_sha256,
             "task_id": task_id,
             "entry_sha256": entry_sha256,
             "match_method": method,
@@ -474,20 +554,32 @@ def bind_oracle_to_cases(cases: list[dict], entries: list[dict], source: Path,
             "case_number": _case_ordinal(case),
             "task_id": task_id,
             "app": entry.get("app", ""),
+            "oracle_source": str(case_source),
             "match_method": method,
             "status": "matched",
             "entry_sha256": entry_sha256,
         })
     unmatched = [
-        {"case_id": "", "case_number": "", "task_id": entry.get("task_id") or f"oracle_task_{index + 1}",
-         "app": entry.get("app", ""), "match_method": "", "status": "oracle_only",
-         "ordinal": index + 1}
+        {
+            "case_id": "",
+            "case_number": "",
+            "task_id": entry.get("task_id") or f"oracle_task_{index + 1}",
+            "app": entry.get("app", ""),
+            "oracle_source": str(Path(entry_sources[index]["path"]).resolve())
+            if entry_sources is not None else str(source),
+            "match_method": "",
+            "status": "oracle_only",
+            "ordinal": index + 1,
+        }
         for index, entry in enumerate(entries) if index not in used
     ]
     return {
         "schema": "oracle-binding-summary-v1",
         "source": str(source),
         "source_sha256": source_sha256,
+        "source_files": entry_sources and sorted({
+            item["relative"] for item in entry_sources
+        }) or [source.name],
         "tasks": len(entries),
         "matched_cases": len(matched),
         "unmatched_case_count": len(unmatched_cases),
@@ -502,7 +594,10 @@ def write_oracle_mapping(path: Path, summary: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     rows = (list(summary.get("matched", [])) + list(summary.get("unmatched_cases", []))
             + list(summary.get("unmatched_tasks", [])))
-    fields = ["case", "case_number", "task_id", "app", "match_method", "status"]
+    fields = [
+        "case", "case_number", "task_id", "app", "oracle_source",
+        "match_method", "status",
+    ]
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
@@ -512,6 +607,7 @@ def write_oracle_mapping(path: Path, summary: dict) -> None:
                 "case_number": row.get("case_number", ""),
                 "task_id": row.get("task_id", ""),
                 "app": row.get("app", ""),
+                "oracle_source": row.get("oracle_source", ""),
                 "match_method": row.get("match_method", ""),
                 "status": row.get("status", ""),
             })
@@ -675,9 +771,11 @@ def prepare(args) -> dict:
     oracle_path = getattr(args, "oracle", None)
     oracle_summary = None
     if oracle_path is not None:
-        entries, oracle_sha256 = load_oracle(oracle_path)
+        entries, oracle_input = load_oracle(oracle_path)
+        oracle_sha256 = oracle_input["sha256"]
         oracle_summary = bind_oracle_to_cases(
-            manifest["cases"], entries, oracle_path, oracle_sha256,
+            manifest["cases"], entries, Path(oracle_input["path"]), oracle_sha256,
+            entry_sources=oracle_input["entry_sources"],
         )
         write_json(inputs / "oracle_binding.json", oracle_summary)
         write_oracle_mapping(inputs / "oracle_mapping.csv", oracle_summary)
@@ -707,6 +805,7 @@ def prepare(args) -> dict:
             "code": str(args.code.expanduser().resolve()) if args.code else None,
             "code_root": str(code) if code else None,
             "oracle": str(Path(oracle_path).expanduser().resolve()) if oracle_path else None,
+            "oracle_input_set": oracle_input if oracle_path else None,
             "case_scope": cases,
         },
         "layout": layout,
@@ -830,8 +929,8 @@ def parser() -> argparse.ArgumentParser:
     prepare_parser.add_argument("--cache-root", type=Path, default=DEFAULT_CACHE)
     prepare_parser.add_argument(
         "--oracle", type=Path,
-        help="Optional oracle JSON with task_id/intent and expected checkpoints; "
-             "bound to each selected case and staged as model-visible reference input",
+        help="Optional aggregate Oracle JSON or a directory of Oracle JSON files; "
+             "each selected case is bound only to its task-level checkpoints",
     )
     prepare_parser.add_argument("--case-id", dest="case_ids", action="append")
     prepare_parser.add_argument("--preflight", action="store_true")

@@ -10,7 +10,7 @@ description: "在 Flux 中从 GUI cases 与框架源码执行归因：准备可�
 ## 输入及边界
 
 - 必需输入：cases 路径、框架代码路径、新输出目录。URL 先按当前用户授权读取到本地，遵循平台仓库准备规则；不能获得材料时报告缺口。
-- 可选输入：`--oracle /path/to/oracle.json`。不传时工作区没有 oracle；传入时按 task_id、instruction 文本、案例序号匹配每个 case，并以模型可见任务参考写入 `oracle.json` 和 `input_index.json`，同时自动生成 `inputs/oracle_mapping.csv` 与 `inputs/oracle_binding.json`。显式 task_id 优先且具有权威性：task_id 不在 oracle 中时标记 `case_only`，不绑定 oracle，也不会用相同 instruction 抢占其他 task。Oracle 只描述期望终态和验收 checkpoint，不是轨迹证据，不能直接决定 verdict、错误步骤或责任标签。匹配歧义、重复绑定或不存在的路径直接报错。
+- 可选输入：`--oracle /path/to/oracle.json` 或 `--oracle /path/to/oracles`。不传时工作区没有 oracle；单个 JSON 可以包含一个或多个 task，目录会递归读取其中的 `*.json` 并跨文件检查 task_id 唯一性。绑定后每个 case 只把自身匹配到的 `oracle_final/checkpoints` 写入模型可见的 `oracle.json` 和 `input_index.json`，同时自动生成 `inputs/oracle_mapping.csv` 与 `inputs/oracle_binding.json`，并保留每个 case 的实际来源文件和哈希。显式 task_id 优先且具有权威性：task_id 不在 oracle 中时标记 `case_only`，不绑定 oracle，也不会用相同 instruction 抢占其他 task。Oracle 只描述期望终态和验收 checkpoint，不是轨迹证据，不能直接决定 verdict、错误步骤或责任标签。匹配歧义、重复 task_id、重复绑定或不存在的路径直接报错。
 - 支持 `Agent_S2`、`Mobile_Agent_v3`、`uipath`，目录和数据包名不区分大小写，兼容 `ui_path` 等旧名称。存在多个匹配目录则报告歧义。
 - annotations 不是必需输入。缺失时按 cases 目录发现全部案例，并从原始控制台日志、Mobile `manager.json` 或 UiPath `task_meta.json` 提取任务指令；存在时用于补充 identity，Agent_S2/UiPath 仍尊重显式 `excluded`。
 - 模型只读取本案例工作区里的材料、归因 Skill、协议与架构概览。不读取 GT、标注结论、其他案例或历史预测。

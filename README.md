@@ -12,10 +12,11 @@
 python3 data/bootstrap_attribution.py inspect --cases /path/to/cases --code /path/to/codes
 python3 data/bootstrap_attribution.py prepare --cases /path/to/cases --code /path/to/codes --out /path/to/prepared --preflight
 python3 data/bootstrap_attribution.py prepare --cases /path/to/cases --code /path/to/codes --out /path/to/prepared --oracle /path/to/oracle.json
+python3 data/bootstrap_attribution.py prepare --cases /path/to/cases --code /path/to/codes --out /path/to/prepared --oracle /path/to/oracles
 python3 data/bootstrap_attribution.py run --prepared /path/to/prepared --jobs 2 --wall 3600
 ```
 
-`--oracle` 是可选输入：不传时归因材料中不存在 oracle；传入 JSON 路径时，prepare 按 task_id、instruction 文本、案例序号依次匹配每个 case，把匹配到的 oracle_final/checkpoints 作为模型可见的任务级参考写入工作区，并自动生成 `inputs/oracle_mapping.csv` 和 `inputs/oracle_binding.json`。若 case 的显式 task_id 在 oracle 中不存在或确实无法匹配，会在映射表中标记为 `case_only`，该 case 不绑定 oracle，不会用相同 intent 抢占其他 task。Oracle 只用于理解验收条件，不是轨迹证据，不能直接决定判定或错误步骤。
+`--oracle` 是可选输入：不传时归因材料中不存在 oracle；传入单个聚合 JSON 或目录时，prepare 按 task_id、instruction 文本、案例序号依次匹配每个 case，把匹配到的 oracle_final/checkpoints 作为模型可见的任务级参考写入工作区，并自动生成 `inputs/oracle_mapping.csv` 和 `inputs/oracle_binding.json`。目录模式递归读取其中的 `*.json`，按 task_id 检查跨文件唯一性并保留每个 case 的实际来源文件与哈希；目录中的其它 task 不会进入当前 case 工作区。若 case 的显式 task_id 在 oracle 中不存在或确实无法匹配，会在映射表中标记为 `case_only`，该 case 不绑定 oracle，不会用相同 intent 抢占其他 task。Oracle 只用于理解验收条件，不是轨迹证据，不能直接决定判定或错误步骤。
 
 这些命令生成固定清单、架构绑定和 Flux 任务文件。随后 Flux 执行 dispatch.json 中的原生任务；命令行脚本不会通过虚构接口自动调用 Flux。原生子任务不可用时，当前 Flux 会话可顺序执行。
 
