@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator
 from PIL import Image
 from harness.protocol import OutputProtocol,SourceCatalog,parse_wire_json
 from harness.storage import atomic_json
-from attribution_output import write_attribution_result
+from attribution_output import write_attribution_result, write_recovered_errors
 from framework_architecture import install_framework_architecture,resolve_framework_architecture,select_framework_binding
 from study.materials import EvidenceStore
 from responses_transport import forward_responses,route_request
@@ -451,6 +451,7 @@ def finish(out,case,skill,protocol,raw,receipt,meta,evidence_root=None):
  atomic(out/'status.json',meta)
  if meta.get('state')!='validated':write_best_effort_result(out,case,protocol,receipt,meta.get('state'),meta.get('error'))
  write_attribution_result(out,case,meta.get('state'),meta.get('validation_errors'),meta.get('schema_errors'))
+ write_recovered_errors(out)
  return meta
 
 

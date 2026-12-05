@@ -195,6 +195,7 @@ def assemble(workspace,case,receipt,*,write_audit=True,allow_undelivered=False):
     checkpoint_plan,checkpoint_sha,io_events,checkpoint_event=load_submitted_checkpoint_plan(workspace,case)
     records=[];evidence=[];process=[];causal_events=[];catalog={e['source_id']:e for e in case['inventory']}
     require_causal_events=case.get('identity',{}).get('framework')=='agent_s4'
+    multi_cause=case.get('identity',{}).get('attribution_mode','single_cause')=='multi_cause'
     expected={f'step_{step:03d}.json' for step in case['available_steps']}
     actual={p.name for p in (workspace/'step_judgments').glob('step_*.json')}
     if expected!=actual:raise ValueError('Step records missing/unexpected: '+str(sorted(expected^actual)))
@@ -232,6 +233,8 @@ def assemble(workspace,case,receipt,*,write_audit=True,allow_undelivered=False):
         if require_causal_events and value['verdict']=='error' and not value.get('causal_events'):
             raise ValueError(f'step_{step:03d}: error verdict requires at least one causal event')
         for event_index,event in enumerate(value.get('causal_events',[]) if require_causal_events else [],1):
+            if multi_cause and event['causal_role']=='recovered_error':
+                continue
             indexes=event['evidence_indexes']
             if any(type(item) is not int or item<0 or item>=len(ids) for item in indexes):
                 raise ValueError(f'step_{step:03d}: causal event evidence_indexes out of range')
@@ -244,6 +247,20 @@ def assemble(workspace,case,receipt,*,write_audit=True,allow_undelivered=False):
     projection=json.loads((workspace/'global_summary.json').read_text(encoding='utf-8-sig'))
     forbidden={'evidence','coverage','process','causal_events'}&projection.keys()
     if forbidden:raise ValueError('Model repeated caller-owned sections: '+str(forbidden))
+    if multi_cause:
+        recovered_candidates=[c for c in projection.get('error_candidates',[]) if isinstance(c,dict) and c.get('recovered') is True]
+        recovered_ids={c.get('id') for c in recovered_candidates if c.get('id')}
+        recovered_evidence={(c.get('step'),eid) for c in recovered_candidates for eid in c.get('evidence_ids',[])}
+        causal_events=[event for event in causal_events if event.get('causal_role')!='recovered_error'
+                       and not any((event.get('step'),eid) in recovered_evidence for eid in event.get('evidence_ids',[]))]
+        projection['error_candidates']=[c for c in projection.get('error_candidates',[])
+                                        if not (isinstance(c,dict) and c.get('recovered') is True)]
+        attribution=projection.get('attribution')
+        if isinstance(attribution,dict) and isinstance(attribution.get('causes'),list):
+            attribution['causes']=[c for c in attribution['causes']
+                                   if not (isinstance(c,dict) and c.get('cause_id') in recovered_ids)]
+            if not attribution['causes'] and not attribution.get('absence_reason'):
+                attribution['absence_reason']='No unrecovered actual errors remain after excluding recovered errors.'
     align_checkpoint_goals(checkpoint_plan,projection.get('goals'))
     bind_goal_steps(projection['goals'],evidence)
     missing=[e['source'] for e in case['inventory'] if e['source'] not in delivered]

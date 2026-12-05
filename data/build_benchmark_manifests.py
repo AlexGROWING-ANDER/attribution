@@ -233,6 +233,7 @@ def finalize_case(
 def template_identity(
     registry: dict, template_id: str, case_id: str, framework: str, dataset: str,
     task_id: str, instruction: str, attempt: str, adapter_version: str,
+    attribution_mode: str = "single_cause",
 ) -> dict:
     template = registry["templates"][template_id]
     if template["framework"] != framework:
@@ -248,6 +249,7 @@ def template_identity(
         "template_sha256": template["sha256"],
         "policy_id": registry["policy_id"],
         "adapter_version": adapter_version,
+        "attribution_mode": attribution_mode,
     }
 
 
@@ -1132,7 +1134,8 @@ def agent_s4_stage_case(case_dir: Path, destination: Path, case: dict,
 
 def build_agent_s4(base: Path, cache_root: Path, registry: dict,
                    *, package_root: Path | None = None, case_ids: list[str] | None = None,
-                   evidence_root: Path | None = None) -> dict:
+                   evidence_root: Path | None = None,
+                   attribution_mode: str = "multi_cause") -> dict:
     package = dataset_package(base, "agent_s4", package_root)
     manifest_path = package / "manifest.json"
     if not manifest_path.is_file():
@@ -1175,6 +1178,7 @@ def build_agent_s4(base: Path, cache_root: Path, registry: dict,
             registry, "agent_s4", case_id, "agent_s4", dataset,
             task_id, instruction, str(case.get("attempt") or "unknown"),
             "osworld-v2.1-agent-s4-cases-v1",
+            attribution_mode=attribution_mode,
         )
         cases.append(finalize_case(
             case_id, identity, destination, inventory, steps, ordered_images,

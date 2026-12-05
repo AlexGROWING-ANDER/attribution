@@ -42,6 +42,8 @@ checkpoint是验收覆盖脚手架，不是证据：不得写入evidence ID，�
 
 分片合法不等于整体结果合法；最终检查还会核对引用、责任模块、标签、恢复机会、目标和处置的一致性。`validated`表示程序检查通过，归因准确率需另与人工GT比较。
 
+多因模式由 case identity 的 `attribution_mode=multi_cause` 开启，不从框架名推断；该值由当前数据集适配器写入。最终归因使用 `attribution.causes[]`，不另选 primary cause。每个 cause 引用一个 `error_candidates` 项和一个顶层 `causal_events` 项，分别通过 `cause_id`、`event_id` 关联，并保留完整的 `module/function/mechanism/object` 四维标签。多因清单列出每个有直接证据且未恢复的实际错误；错误是否独立或是否由上游传播不是纳入门槛，已恢复错误不进入最终清单。`attribution_mode=single_cause` 的其他数据集继续使用 `initial/recovery` 兼容结构。
+
 ## 推理链路归档
 
 每次attempt可将模型运行时实际发出的reasoning事件归档到`reasoning_chain.jsonl`，同时生成便于阅读的`reasoning_chain.md`和`reasoning_chain.meta.json`。`reasoning_chain.jsonl`只按实际事件顺序保存文本及来源行号，不补写、不合并模型没有发出的隐藏推理；Codex同时写入`event_msg`和`response_item`的同一reasoning条目会按event ID去重。`attribution_result.json.reasoning_chain`只保存归档文件索引和计数。

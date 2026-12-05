@@ -48,15 +48,23 @@ evidence.phase的七个合法取值仅为before_action、after_action、decision
 
 ## 逐 step causal failure events
 
-agent_s4 的 step record 必须包含 `causal_events` 数组。一个 causal event 表示一次具有独立归因意义的失败事件，不是所有错误 step。只有某一步引入了新的、可独立纠正、并影响后续执行的失败机制时，才记录新事件；已有错误导致的下游错误行为属于 error propagation，最终的错点击/错页面/任务失败属于 failure manifestation，不重复标注。
+agent_s4 的 step record 必须包含 `causal_events` 数组。`single_cause` 保持原规则：只有某一步引入了新的、可独立纠正、并影响后续执行的失败机制时才记录事件；传播和最终 manifestation 不重复标注。`multi_cause` 时一个 causal event 表示该 step 可直接证实且未被后续恢复的实际错误输出，不要求它是独立根因。模块的判断、计划、定位、参数、代码、动作或执行转换本身有错误证据，就应记录；已有错误导致的下游错误行为只要该下游 step 确有自己的错误输出，也应保留并注明传播关系。后续被观察、重试或修正恢复的错误只在 step summary、process 或 limitations 说明，组装时不得投影到最终 `causal_events`/`causes[]`。不要把只有最终症状而没有独立错误输出的 failure manifestation 另算一条，也不要把同一实际错误的重复症状写成多个事件。
 
-字段为 `id/causal_role/module/function/mechanism/object/summary/evidence_indexes`。`causal_role` 取 `root_cause`、`recovery_failure`、`independent_secondary_error`、`recovered_error`；`root_cause` 最多一个，`recovery_failure` 使用 R1-R5，其余角色使用 F1-F9/E1/E2。调用方组装为结果顶层 `causal_events` 并把索引映射为 evidence ID。`causal_events` 不替代 `attribution.initial/recovery` 主因，也不改变 goals/coverage 的判定。
+字段为 `id/causal_role/module/function/mechanism/object/summary/evidence_indexes`。`causal_role` 取 `root_cause`、`recovery_failure`、`independent_secondary_error`、`recovered_error`；`root_cause` 最多一个，`recovery_failure` 使用 R1-R5，其余角色使用 F1-F9/E1/E2。`single_cause` 沿用原角色语义。`multi_cause` 中 `independent_secondary_error` 是兼容机器角色名，表示未被选为唯一根因的其他未恢复实际错误，不要求与根因独立；`recovered_error` 为兼容角色，组装时会从 `multi_cause` 最终事件中过滤。调用方组装为结果顶层 `causal_events` 并把索引映射为 evidence ID。`attribution_mode=multi_cause` 时，过滤后的 `causal_events` 必须逐项投影到 `attribution.causes[]`；`single_cause` 模板的 `causal_events` 不替代其 `attribution.initial/recovery`。两类记录都不改变 goals/coverage 的判定。
+
+调用方另存 attempt 级 `recovered_errors.json`，并从各 attempt 汇总 batch 级 `recovered_errors.json`。该文件保留恢复错误的步骤、责任来源、标签、说明和证据，供审计和过程分析；它不是最终 `causes[]`，不得被消费方当成未解决失败根因。
 
 ## 候选与根因
 
-error_candidates逐项记录id、step、actor、stage、偏离、后果、是否已恢复及证据。stage是分析位置，不是基础模板新标签；区分grounding、command_generation、adaptation等，给命令行/定位责任分析留下明确位置。一次被运行器拒绝、界面无状态变化、下一步立即恢复且后续不受影响的瞬时动作错误不进入error_candidates；除非重复发生或造成持续状态、决策、预算或验收影响，否则只在limitations记录。
+error_candidates逐项记录id、step、actor、stage、偏离、后果、是否已恢复及证据。stage是分析位置，不是基础模板新标签；区分grounding、command_generation、adaptation等，给命令行/定位责任分析留下明确位置。`single_cause` 下，一次被运行器拒绝、界面无状态变化、下一步立即恢复且后续不受影响的瞬时动作错误不进入 error_candidates；除非重复发生或造成持续状态、决策、预算或验收影响，否则只在 limitations 记录。`multi_cause` 下，未恢复的实际错误进入 error_candidates；`recovered=true` 的错误只写过程说明，不进入最终 error_candidates/causal_events/causes。
 
 attribution.initial/recovery为null或归因对象：cause_id引用候选；step、stage和responsible_actor与该候选一致；labels填机器ID，不填中文展示名。
+
+### 数据集驱动的多因数组
+
+case identity 的 `attribution_mode=multi_cause` 表示当前数据集使用 `attribution.causes[]`，不再使用 `initial/recovery` 单对象槽位。该值由数据集适配器绑定，不从框架名推断。每个 cause 的 `cause_id` 对应一个 `error_candidates` 项，`event_id` 对应一个顶层 `causal_events` 项；`causal_role`、`module`、`function`、`mechanism`、`object` 必须与对应 causal event 一致。每项还必须具有 step、stage、responsible_actor、labels、mapping_status、explanation、evidence_ids 和 alternatives。
+
+多因模式不选 `primary_cause_id`，也不要求 `primary_selection`。各未恢复实际错误按 `causal_role` 区分唯一根因候选、其他实际错误和恢复缺陷，并且每个 cause 都保留自己的完整四维标签。`causes[]` 不是互斥根因集合：与上游相关或属于传播的未恢复实际错误都应列出；错误不因不独立而删除，但一旦被成功恢复就不列入。不得把同一实际错误或同一失败症状重复填充数组。任务成功时 `causes=[]`；失败但无法确定具体未恢复错误时也允许空数组，但必须写明 absence_reason。
 
 hierarchy模板：labels.l1/l2/l3按真实父子路径；module/function/mechanism/object全部null。dimensions模板：l1/l2/l3全部null，独立填写module/function/mechanism/object，Initial用F1-F9/E1/E2，Recovery用R1-R5。
 
@@ -64,13 +72,13 @@ mapping_status=exact 需所有所需标签合法；gap 时可保留已确定的�
 
 mapping gap只表示有证据的原因缺少合适模板标签，不表示原因已知。缺少责任来源或因果证据时保留Initial=null、absence_reason与limitations；不能用mapping_status=gap把猜测写成已确认根因。
 
-primary_selection 解释为何选这个主要原因；secondary_causes 引用其他有证据候选。初始原因确实无法确定时允许 null，但 absence_reason 和 limitations 须明确缺口。纯预置阻塞按当前 taxonomy 的预置路径精确填写；其 cause_id 引用阻塞候选，actor=precondition、stage=environment，并链接同类型同步骤的 confirmed preconditions。taxonomy 明确允许的叶子或外部模块空值不报映射缺口。
+`single_cause` 模式的 primary_selection 解释为何选这个主要原因；secondary_causes 引用其他有证据候选。多因模式不填这两项。初始原因确实无法确定时允许 null，但 absence_reason 和 limitations 须明确缺口。纯预置阻塞按当前 taxonomy 的预置路径精确填写；其 cause_id 引用阻塞候选，actor=precondition、stage=environment，并链接同类型同步骤的 confirmed preconditions。taxonomy 明确允许的叶子或外部模块空值不报映射缺口。
 
-Recovery 不能使用当前 taxonomy 声明为仅 Initial 的预置类别；外部阻塞只记 Initial 或 preconditions。Recovery 需独立候选及 recovery_independence，说明错误后新的机会和错误判断/措施；不能复用 Initial cause_id。同一步内有可区分的后续观察/决策可保留相同步骤，但必须说明阶段差异，不机械要求 Step+1。
+Recovery 不能使用当前 taxonomy 声明为仅 Initial 的预置类别；外部阻塞只记 Initial 或 preconditions。`single_cause` 的 Recovery 保持原规则，使用独立候选及 `recovery_independence` 说明错误后的新机会和错误判断/措施。`multi_cause` 用新增的 `recovery_failure` cause 表达同一关系，不填 `recovery_independence`，但该错误仍需 Initial 后的新观察/决策窗口和直接证据。两种模式都不能复用 Initial cause_id。同一步内有可区分的后续观察/决策可保留相同步骤，但必须说明阶段差异，不机械要求 Step+1。
 
 recovery_opportunity：exists/attempted/outcome单列。yes必须有步骤和证据；no需要流程/终止证据，step可null；unknown保留未知，不写成no。outcome=succeeded时Recovery为null。已识别错误但没尝试和根本没识别，解释不同。
 
-success：Initial和Recovery均null、absence_reason写无需失败归因，Recovery Opportunity为not_applicable。仍可在limitations写过程效率观察，不借此把成功改失败。
+success：Initial和Recovery均null；`multi_cause` 的 `causes=[]`。absence_reason说明任务无需失败归因，Recovery Opportunity为not_applicable。仍可在limitations写过程效率观察，不借此把成功改失败。
 
 ## 一致性约束
 

@@ -1,6 +1,6 @@
 {
   "registry_version": "1.11",
-  "skill_version": "0.17.0",
+  "skill_version": "0.18.0",
   "policy_id": "gui-attribution-policy-4",
   "templates": {
     "mobile_agent_v3": {
@@ -39,9 +39,9 @@
       "version": "0.1-trial",
       "trial": true,
       "taxonomy_path": "taxonomies/agent_s4.json",
-      "sha256": "231104e14c9bc4e7f295979480944863b8073b064937052c4c76d226b11f19f6",
+      "sha256": "c0d338ad93d185f8e7a461f6d2d5b7d3fb0b9c5157e6f9bec36053c9b9ac7a4e",
       "source": "project/agent_s4/taxonomy.json",
-      "source_sha256": "231104e14c9bc4e7f295979480944863b8073b064937052c4c76d226b11f19f6"
+      "source_sha256": "c0d338ad93d185f8e7a461f6d2d5b7d3fb0b9c5157e6f9bec36053c9b9ac7a4e"
     }
   },
   "project_extensions": {

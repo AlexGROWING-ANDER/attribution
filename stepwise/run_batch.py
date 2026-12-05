@@ -512,6 +512,8 @@ def main() -> int:
         })
         atomic_json(output / "attribution_results.json",
                     attribution_output.batch_attribution_results(attribution_rows()))
+        atomic_json(output / "recovered_errors.json",
+                    attribution_output.batch_recovered_errors(attribution_rows()))
         tasks = []
         for case_id in scope:
             record = results.get(case_id, {})

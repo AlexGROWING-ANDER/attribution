@@ -151,6 +151,32 @@ class OutputProtocol:
         for key in ("schema_version", "skill_version", "case"):
             schema["properties"].pop(key)
             schema["required"].remove(key)
+        attribution = schema["properties"]["attribution"]
+        attribution.pop("oneOf", None)
+        if self.identity.get("attribution_mode", "single_cause") == "multi_cause":
+            for key in (
+                "initial",
+                "recovery",
+                "primary_selection",
+                "secondary_causes",
+                "recovery_independence",
+            ):
+                attribution["properties"].pop(key, None)
+            attribution["required"] = [
+                "causes",
+                "absence_reason",
+            ]
+        else:
+            for key in ("causes",):
+                attribution["properties"].pop(key, None)
+            attribution["required"] = [
+                "initial",
+                "recovery",
+                "primary_selection",
+                "secondary_causes",
+                "absence_reason",
+                "recovery_independence",
+            ]
         coverage = schema["properties"]["coverage"]
         for key in self.STATIC_COVERAGE:
             coverage["properties"].pop(key)
@@ -181,7 +207,7 @@ class OutputProtocol:
 
     def compile(self, projection: dict) -> dict:
         _schema = self.wire_schema()
-        projection = prune_unknown_properties(copy.deepcopy(projection), _schema)
+        projection = prune_unknown_properties(copy.deepcopy(projection), _schema, _schema)
         errors = sorted(Draft202012Validator(_schema).iter_errors(projection), key=lambda e: str(e.path))
         if errors:
             raise ProtocolError("Wire schema: " + "; ".join(f"{list(e.path)}: {e.message}" for e in errors[:8]))
@@ -208,7 +234,7 @@ class OutputProtocol:
         return data
 
 
-def prune_unknown_properties(instance, schema):
+def prune_unknown_properties(instance, schema, root_schema=None):
     """按 schema 的 properties 递归删掉未声明的键；已声明字段的值一律不动。
 
     模型偶尔自带 cause_id / stage 之类冗余字段，wire schema 是严格集合，
@@ -217,6 +243,18 @@ def prune_unknown_properties(instance, schema):
     """
     if not isinstance(schema, dict):
         return instance
+    root_schema = root_schema or schema
+    reference = schema.get("$ref")
+    if isinstance(reference, str) and reference.startswith("#/"):
+        target = root_schema
+        for part in reference[2:].split("/"):
+            part = part.replace("~1", "/").replace("~0", "~")
+            if not isinstance(target, dict) or part not in target:
+                target = None
+                break
+            target = target[part]
+        if isinstance(target, dict):
+            return prune_unknown_properties(instance, target, root_schema)
     if isinstance(instance, dict):
         props = schema.get("properties")
         if isinstance(props, dict) and props:
@@ -225,14 +263,14 @@ def prune_unknown_properties(instance, schema):
                     del instance[key]
             for key, sub in props.items():
                 if key in instance:
-                    instance[key] = prune_unknown_properties(instance[key], sub)
+                    instance[key] = prune_unknown_properties(instance[key], sub, root_schema)
         else:
             ap = schema.get("additionalProperties")
             if isinstance(ap, dict):
                 for key in list(instance):
-                    instance[key] = prune_unknown_properties(instance[key], ap)
+                    instance[key] = prune_unknown_properties(instance[key], ap, root_schema)
     elif isinstance(instance, list):
         items = schema.get("items")
         if isinstance(items, dict):
-            instance = [prune_unknown_properties(x, items) for x in instance]
+            instance = [prune_unknown_properties(x, items, root_schema) for x in instance]
     return instance

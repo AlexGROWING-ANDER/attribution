@@ -24,7 +24,9 @@ python3 data/bootstrap_attribution.py run --prepared /path/to/prepared --jobs 2 
 
 ## 输入与归因规则
 
-支持 `Agent_S2`、`Mobile_Agent_v3`、`uipath`。目录和数据包名称不区分大小写，保留实际路径，兼容 `ui_path` 等旧名称；多个匹配目录时报歧义。
+支持 `Agent_S4`、`Agent_S2`、`Mobile_Agent_v3`、`uipath`。目录和数据包名称不区分大小写，保留实际路径，兼容 `ui_path` 等旧名称；多个匹配目录时报歧义。
+
+归因模式由数据集适配器写入 case identity 的 `attribution_mode`。当前 OSWorld 2.1 数据集使用 `multi_cause`：最终归因写入 `attribution.causes[]`，每个有直接证据且未恢复的实际错误分别保存完整的 `module/function/mechanism/object` 四维标签；错误是否独立或是否属于传播不作为纳入条件，后续已恢复的错误只写过程说明，并另存到 attempt 级及 batch 级 `recovered_errors.json` 供审计。`cause_id` 关联 `error_candidates`，`event_id` 关联顶层 `causal_events`。多因模式不另选 primary cause。其他数据集使用 `single_cause`，保持 `initial/recovery` 单主因兼容格式。该模式不绑定代码框架。
 
 annotation 是可选元数据，不是必需输入。缺失时直接枚举 case 目录，并从原始控制台日志、`manager.json` 或 `task_meta.json` 提取任务指令；存在时用于补充 identity，并对显式标记 `excluded` 的 Agent_S2/UiPath 案例保持排除。成功案例同样按冻结的归因 Skill 分析。
 

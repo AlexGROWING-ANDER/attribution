@@ -1,12 +1,205 @@
 {
   "type": "object",
   "additionalProperties": false,
+  "$defs": {
+    "agentS4Cause": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cause_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "causal_role": {
+          "enum": [
+            "root_cause",
+            "recovery_failure",
+            "independent_secondary_error",
+            "recovered_error"
+          ]
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stage": {
+          "enum": [
+            "understanding",
+            "perception",
+            "state_estimation",
+            "planning",
+            "grounding",
+            "command_generation",
+            "adaptation",
+            "execution",
+            "verification",
+            "memory",
+            "environment"
+          ]
+        },
+        "responsible_actor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "l1": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "l2": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "l3": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "module": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "function": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mechanism": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "object": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "l1",
+            "l2",
+            "l3",
+            "module",
+            "function",
+            "mechanism",
+            "object"
+          ]
+        },
+        "mapping_status": {
+          "enum": [
+            "exact",
+            "gap"
+          ]
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "alternatives": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "candidate": {
+                "type": "string",
+                "minLength": 1
+              },
+              "why_not": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "candidate",
+              "why_not"
+            ]
+          },
+          "minItems": 0
+        }
+      },
+      "required": [
+        "cause_id",
+        "event_id",
+        "causal_role",
+        "step",
+        "stage",
+        "responsible_actor",
+        "labels",
+        "mapping_status",
+        "explanation",
+        "evidence_ids",
+        "alternatives"
+      ]
+    }
+  },
   "properties": {
     "schema_version": {
       "const": "1.0"
     },
     "skill_version": {
-      "const": "0.17.0"
+      "const": "0.18.0"
     },
     "case": {
       "type": "object",
@@ -54,6 +247,12 @@
         "adapter_version": {
           "type": "string",
           "minLength": 1
+        },
+        "attribution_mode": {
+          "enum": [
+            "single_cause",
+            "multi_cause"
+          ]
         }
       },
       "required": [
@@ -602,6 +801,13 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "causes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/agentS4Cause"
+          },
+          "minItems": 0
+        },
         "initial": {
           "anyOf": [
             {
@@ -1007,12 +1213,57 @@
         }
       },
       "required": [
-        "initial",
-        "recovery",
-        "primary_selection",
-        "secondary_causes",
-        "absence_reason",
-        "recovery_independence"
+        "absence_reason"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "initial",
+            "recovery",
+            "primary_selection",
+            "secondary_causes",
+            "recovery_independence"
+          ],
+          "not": {
+            "required": [
+              "causes"
+            ]
+          }
+        },
+        {
+          "required": [
+            "causes"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "initial"
+                ]
+              },
+              {
+                "required": [
+                  "recovery"
+                ]
+              },
+              {
+                "required": [
+                  "secondary_causes"
+                ]
+              },
+              {
+                "required": [
+                  "recovery_independence"
+                ]
+              },
+              {
+                "required": [
+                  "primary_selection"
+                ]
+              }
+            ]
+          }
+        }
       ]
     },
     "recovery_opportunity": {

@@ -18,12 +18,12 @@
       "E1 的 responsible_actor 使用 app 或 environment，module 填 environment_app；E2 的 module 必须为 null，actor=precondition。",
       "step limit 只是终止条件，单独达到上限不构成根因；应追溯导致步数耗尽的具体错误。"
     ],
-    "causal_events": "agent_s4 的每个 step record 必须包含 causal_events[]。只在某一步引入新的、可独立纠正、影响后续执行的失败机制时记录；已有错误导致的下游行为是 propagation，最终的错点击/错页面/任务失败是 manifestation，不重复标注。",
+    "causal_events": "agent_s4 的每个 step record 必须包含 causal_events[]。single_cause 只在某一步引入新的、可独立纠正、影响后续执行的失败机制时记录，传播和 manifestation 不重复。multi_cause 下只把有直接证据且未被后续恢复的实际错误投影到最终 causal_events/causes；传播的下游错误若仍未恢复则保留，已恢复错误只写过程说明。",
     "causal_roles": {
-      "root_cause": "初始独立根因；最多一个，对应最终 Initial 主因。",
-      "recovery_failure": "初始错误之后独立的检测/诊断/计划/采纳/执行失败；Function 使用 R1-R5。",
-      "independent_secondary_error": "不是根因传播的新独立错误，影响后续执行，可单独纠正。",
-      "recovered_error": "曾发生但后来被恢复的独立错误；保留记录，不作为最终主因。"
+      "root_cause": "single_cause 保持初始独立根因，最多一个并对应 Initial 主因；multi_cause 从实际错误清单选择唯一主根因，不要求其他错误与它独立。",
+      "recovery_failure": "single_cause 保持初始错误之后的独立恢复缺陷；multi_cause 接受初始错误之后新增且有直接证据的恢复失败，不要求与其他错误独立。Function 使用 R1-R5。",
+      "independent_secondary_error": "single_cause 沿用原有独立次因语义；multi_cause 中是兼容角色名，表示未选为唯一根因的其他未恢复实际错误，不要求与上游独立，也可是传播错误。",
+      "recovered_error": "single_cause 沿用原规则；multi_cause 为兼容角色，组装时会从最终 causal_events/causes 中过滤。"
     }
   },
   "zh": {

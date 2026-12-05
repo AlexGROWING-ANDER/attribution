@@ -90,6 +90,9 @@ def load_adapter_config(path: Path | None = None) -> list[dict]:
         depth = adapter.get("case_depth", 1)
         if type(depth) is not int or depth < 1:
             raise ValueError("Dataset adapter case_depth must be a positive integer")
+        mode = adapter.get("attribution_mode", "single_cause")
+        if mode not in {"single_cause", "multi_cause"}:
+            raise ValueError("Dataset adapter attribution_mode must be single_cause or multi_cause")
         if adapter["package"] == "*":
             manifest_name = adapter.get("package_manifest", "manifest.json")
             if not isinstance(manifest_name, str) or not manifest_name:
@@ -204,6 +207,7 @@ def discover_layouts(cases: Path, adapters: list[dict], framework: str | None = 
             "adapter": adapter["id"],
             "framework": adapter["framework"],
             "builder": adapter["builder"],
+            "attribution_mode": adapter.get("attribution_mode", "single_cause"),
             "cases_root": str(case_root.resolve()),
             "package_root": str(package.resolve()),
             "dataset_base": str(dataset_base.resolve()),
@@ -643,6 +647,8 @@ def build_manifest(layout: dict, cache_root: Path, case_ids: list[str] | None = 
         if evidence_root is None:
             raise ValueError("OSWorld manifests require an empty evidence staging directory")
         options.update(case_ids=case_ids, evidence_root=Path(evidence_root).resolve())
+    if layout["builder"] == "agent_s4":
+        options["attribution_mode"] = layout.get("attribution_mode", "single_cause")
     manifest = builder(Path(layout["dataset_base"]), cache_root.resolve(), registry, **options)
     return select_manifest_cases(manifest, case_ids)
 

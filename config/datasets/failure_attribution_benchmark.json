@@ -80,6 +80,7 @@
       "case_depth": 2,
       "annotation": null,
       "builder": "agent_s4",
+      "attribution_mode": "multi_cause",
       "package_manifest": "manifest.json"
     }
   ]

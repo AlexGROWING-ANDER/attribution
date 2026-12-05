@@ -121,6 +121,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(layout["framework"], "agent_s4")
         self.assertEqual(Path(layout["package_root"]), root.resolve())
         self.assertEqual(layout["case_directories"], 1)
+        self.assertEqual(layout["attribution_mode"], "multi_cause")
 
     def test_detects_osworld_attempt_layout_without_annotations(self):
         package = (

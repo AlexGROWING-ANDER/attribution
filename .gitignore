@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
-runs/
+/runs/
+/_input_stage/
 selection/
 .env
 .env.*

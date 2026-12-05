@@ -94,8 +94,11 @@ def normalize_labels(prediction):
     attribution = prediction.get("attribution") or {}
     if not isinstance(attribution, dict):
         return prediction
-    for name in ("initial", "recovery"):
-        node = attribution.get(name)
+    nodes = [attribution.get(name) for name in ("initial", "recovery")]
+    causes = attribution.get("causes")
+    if isinstance(causes, list):
+        nodes.extend(causes)
+    for node in nodes:
         if not isinstance(node, dict):
             continue
         labels = node.get("labels")

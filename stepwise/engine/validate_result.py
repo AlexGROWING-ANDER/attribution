@@ -380,10 +380,61 @@ def validate_result(data, references=REFERENCES, evidence_root=None, access_rece
               f"precondition {precondition['id']}: step outside attempt")
 
     attribution = data["attribution"]
-    initial = attribution["initial"]
-    recovery = attribution["recovery"]
-    for name in ("initial", "recovery"):
-        cause = attribution[name]
+    uses_causes = data["case"].get("attribution_mode", "single_cause") == "multi_cause"
+    if uses_causes:
+        causes = attribution.get("causes")
+        check(isinstance(causes, list), "multi_cause attribution requires causes")
+        causes = causes if isinstance(causes, list) else []
+        cause_ids = [cause.get("cause_id") for cause in causes if isinstance(cause, dict)]
+        cause_event_ids = [cause.get("event_id") for cause in causes if isinstance(cause, dict)]
+        check(len(cause_ids) == len(set(cause_ids)), "multi_cause causes must have unique cause_id values")
+        check(len(cause_event_ids) == len(set(cause_event_ids)),
+              "multi_cause causes must have unique event_id values")
+        events = data.get("causal_events")
+        events = events if isinstance(events, list) else []
+        event_by_id = {event.get("id"): event for event in events if isinstance(event, dict)}
+        check(set(cause_event_ids) == set(event_by_id),
+              "multi_cause causes must correspond one-to-one with causal_events")
+        check(not any(event.get("causal_role") == "recovered_error" for event in events),
+              "multi_cause recovered errors must not be projected to causal_events or causes")
+        for cause in causes:
+            event = event_by_id.get(cause.get("event_id"))
+            if event is None:
+                continue
+            check(cause.get("causal_role") == event.get("causal_role"),
+                  f"cause {cause.get('cause_id')}: causal_role differs from causal event")
+            check(cause.get("step") == event.get("step"),
+                  f"cause {cause.get('cause_id')}: step differs from causal event")
+            check(set(cause.get("evidence_ids", [])) == set(event.get("evidence_ids", [])),
+                  f"cause {cause.get('cause_id')}: evidence_ids differ from causal event")
+            labels = cause.get("labels") if isinstance(cause.get("labels"), dict) else {}
+            for field in ("module", "function", "mechanism", "object"):
+                check(labels.get(field) == event.get(field),
+                      f"cause {cause.get('cause_id')}: {field} differs from causal event")
+        roots = [cause for cause in causes if cause.get("causal_role") == "root_cause"]
+        recovery_causes = [cause for cause in causes
+                           if cause.get("causal_role") == "recovery_failure"]
+        check(len(roots) <= 1, "multi_cause causes allow at most one root_cause")
+        if not causes:
+            check(bool(attribution.get("absence_reason")),
+                  "empty causes needs absence_reason")
+        initial = roots[0] if roots else None
+        recovery = recovery_causes[0] if recovery_causes else None
+        mapped_causes = [
+            (f"cause {cause.get('cause_id')}", cause,
+             cause.get("causal_role") == "recovery_failure")
+            for cause in causes
+        ]
+    else:
+        check("causes" not in attribution,
+              "attribution.causes requires attribution_mode=multi_cause")
+        initial = attribution.get("initial")
+        recovery = attribution.get("recovery")
+        mapped_causes = [
+            ("initial", initial, False),
+            ("recovery", recovery, True),
+        ]
+    for name, cause, is_recovery in mapped_causes:
         if cause is None:
             continue
         check(cause["step"] in steps, f"{name}: step outside attempt")
@@ -421,7 +472,7 @@ def validate_result(data, references=REFERENCES, evidence_root=None, access_rece
                       and actor in external["app"] and cause["stage"] == "environment",
                       f"{name}: E1 needs an external App source, not a model module")
             if labels["module"] == "environment_app":
-                check(name == "initial" and labels["function"] == "E1",
+                check(not is_recovery and labels["function"] == "E1",
                       f"{name}: Environment / App module requires Initial E1")
             if labels["module"] is not None:
                 aliases = actor_mapping["dimensions"].get(entry["framework"], {}).get(labels["module"], [])
@@ -458,7 +509,7 @@ def validate_result(data, references=REFERENCES, evidence_root=None, access_rece
                   f"{name}: dimensions template cannot be encoded as L1/L2/L3")
             for key, collection in [
                 ("module", "modules"),
-                ("function", "root_cause_functions" if name == "initial" else "recovery_functions"),
+                ("function", "recovery_functions" if is_recovery else "root_cause_functions"),
                 ("mechanism", "mechanisms"), ("object", "objects"),
             ]:
                 value = labels[key]
@@ -469,12 +520,11 @@ def validate_result(data, references=REFERENCES, evidence_root=None, access_rece
                     precondition_optional = labels["function"] == "E2" and key in ("module", "object")
                     check(not exact or external_e1 or precondition_optional, f"{name}: missing {key} requires a mapping gap")
     if taxonomy is not None and entry["schema"] == "hierarchy":
-        for name in ("initial", "recovery"):
-            cause = attribution[name]
+        for name, cause, is_recovery in mapped_causes:
             if cause is None or cause["labels"]["l1"] != "precondition":
                 continue
             labels = cause["labels"]
-            check(name == "initial", "precondition is an Initial root cause, not a Recovery defect")
+            check(not is_recovery, "precondition is an Initial root cause, not a Recovery defect")
             check(labels["l3"] is None, f"{name}: precondition L3 must be null")
             check(cause["stage"] == "environment" and cause["responsible_actor"] == "precondition",
                   f"{name}: precondition must not invent a model module")
@@ -483,13 +533,15 @@ def validate_result(data, references=REFERENCES, evidence_root=None, access_rece
                   f"{name}: precondition attribution needs matching confirmed type and step")
     if taxonomy is not None and entry["schema"] == "dimensions":
         precondition_types = set(registry["project_extensions"]["preconditions"]["types"])
-        for name in ("initial", "recovery"):
-            cause = attribution[name]
+        for name, cause, is_recovery in mapped_causes:
             if cause is None:
                 continue
             labels = cause["labels"]
             if labels["function"] == "E2":
-                check(name == "initial", "E2 is an Initial precondition function, not Recovery")
+                check(not is_recovery, "E2 is an Initial precondition function, not Recovery")
+                if uses_causes:
+                    check(cause.get("causal_role") == "root_cause",
+                          "E2 must be a root_cause")
                 check(labels["module"] is None, "E2 Module must be null")
                 check(labels["mechanism"] in precondition_types, "E2 needs a precondition mechanism")
                 check(cause["stage"] == "environment" and cause["responsible_actor"] == "precondition",
@@ -501,9 +553,9 @@ def validate_result(data, references=REFERENCES, evidence_root=None, access_rece
                 check(False, "precondition mechanisms require Initial E2")
             if labels["mechanism"] == "invalid_action_format":
                 check(labels["module"] in ("planner", "grounder"), "action format needs its generating module")
-                if name == "initial":
+                if not is_recovery:
                     check(labels["function"] == "F6", "Initial action format needs F6")
-    for cid in attribution["secondary_causes"]:
+    for cid in attribution.get("secondary_causes", []):
         check(cid in candidates, f"unknown secondary cause: {cid}")
         if initial:
             check(cid != initial["cause_id"], "primary cause repeated as secondary")
@@ -544,12 +596,28 @@ def validate_result(data, references=REFERENCES, evidence_root=None, access_rece
               "Recovery cannot be an external condition, including a mapping gap")
         check(initial is not None, "Recovery requires a linked Initial cause")
         check(opportunity["exists"] == "yes", "Recovery needs a confirmed opportunity")
-        check(bool(attribution["recovery_independence"]), "Recovery needs an independent causal explanation")
+        check(bool(attribution.get("recovery_independence")) or uses_causes,
+              "Recovery needs an independent causal explanation")
         if initial:
             check(recovery["cause_id"] != initial["cause_id"], "Initial and Recovery cannot reuse a candidate")
             check(recovery["step"] >= initial["step"], "Recovery predates Initial")
         if n is not None:
             check(recovery["step"] >= n, "Recovery predates the opportunity")
+    if uses_causes:
+        for cause in recovery_causes:
+            check(cause["responsible_actor"] not in ("precondition", "app", "environment")
+                  and cause["stage"] != "environment",
+                  f"cause {cause.get('cause_id')}: Recovery cannot be an external condition")
+            check(initial is not None,
+                  f"cause {cause.get('cause_id')}: Recovery requires a linked root cause")
+            check(opportunity["exists"] == "yes",
+                  f"cause {cause.get('cause_id')}: Recovery needs a confirmed opportunity")
+            if initial:
+                check(cause["step"] >= initial["step"],
+                      f"cause {cause.get('cause_id')}: Recovery predates the root cause")
+            if n is not None:
+                check(cause["step"] >= n,
+                      f"cause {cause.get('cause_id')}: Recovery predates the opportunity")
 
     decision = data["outcome"]["decision"]
     completion = data["outcome"]["completion"]
@@ -558,6 +626,8 @@ def validate_result(data, references=REFERENCES, evidence_root=None, access_rece
         check(all(g["status"] == "satisfied" for g in data["goals"]), "success completion has unsatisfied/unknown goals")
     if decision == "success":
         check(initial is None and recovery is None, "success must not fill failure root causes")
+        if uses_causes:
+            check(attribution.get("causes") == [], "success requires empty causes")
         check(all(g["status"] == "satisfied" for g in data["goals"]), "success has unsatisfied/unknown goals")
         check(bool(data["outcome"]["evidence_ids"]), "success needs outcome evidence")
         check(opportunity["exists"] == "not_applicable", "success Recovery Opportunity must be N/A")

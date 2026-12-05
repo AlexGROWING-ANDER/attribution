@@ -24,7 +24,7 @@ import run_batch
 ENGINE = run_case.load_engine()
 import platform_runtime
 from jsonschema import Draft202012Validator
-from harness.protocol import digest
+from harness.protocol import digest, prune_unknown_properties
 from PIL import Image
 import stepwise_support_v2 as protocol
 import stepwise_support_fast as prompt_builder
@@ -87,7 +87,7 @@ class ReleaseTests(unittest.TestCase):
     def test_frozen_skill_hashes(self):
         base = ROOT / "stepwise/skills/v3"
         manifest = run_case.read_json(base / "manifest.json")
-        self.assertEqual(manifest["skill_version"], "0.17.0")
+        self.assertEqual(manifest["skill_version"], "0.18.0")
         for relative, expected in manifest["files"].items():
             self.assertEqual(run_case.sha256(base / "gui-trajectory-attribution" / relative), expected)
 
@@ -112,6 +112,261 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue({"R1", "R2", "R3", "R4", "R5"} <= set(taxonomy["zh"]["recovery_functions"]))
         self.assertIn("unverified_visual_claim", taxonomy["zh"]["mechanisms"])
         self.assertIn("tool_invocation", taxonomy["zh"]["objects"])
+
+    def test_multi_cause_wire_schema_does_not_require_primary(self):
+        skill = ROOT / "stepwise/skills/v3/gui-trajectory-attribution"
+        schema = run_case.read_json(skill / "references/output.schema.json")
+        registry = run_case.read_json(skill / "references/template-registry.json")
+        catalog = ENGINE.SourceCatalog([])
+        identity = {
+            "id": "synthetic", "framework": "agent_s4", "dataset": "Synthetic",
+            "task_id": "synthetic::multi", "instruction": "Inspect fixture",
+            "attempt": "fixture", "template_id": "agent_s4",
+            "template_sha256": registry["templates"]["agent_s4"]["sha256"],
+            "policy_id": registry["policy_id"], "adapter_version": "unknown",
+            "attribution_mode": "multi_cause",
+        }
+        output_protocol = ENGINE.OutputProtocol(
+            schema, identity, registry["skill_version"], catalog, [1]
+        )
+        attribution = output_protocol.wire_schema()["properties"]["attribution"]
+        self.assertEqual(
+            attribution["required"],
+            ["causes", "absence_reason"],
+        )
+        self.assertIn("causes", attribution["properties"])
+        self.assertNotIn("primary_cause_id", attribution["properties"])
+        self.assertNotIn("primary_selection", attribution["properties"])
+        self.assertNotIn("initial", attribution["properties"])
+        self.assertNotIn("recovery", attribution["properties"])
+        identity["attribution_mode"] = "single_cause"
+        single = ENGINE.OutputProtocol(
+            schema, identity, registry["skill_version"], catalog, [1]
+        ).wire_schema()["properties"]["attribution"]
+        self.assertEqual(
+            single["required"],
+            ["initial", "recovery", "primary_selection", "secondary_causes",
+             "absence_reason", "recovery_independence"],
+        )
+        self.assertNotIn("causes", single["properties"])
+
+    def test_multi_cause_result_accepts_independent_error_labels(self):
+        validator = load_validator()
+        references = ROOT / "stepwise/skills/v3/gui-trajectory-attribution/references"
+        registry = run_case.read_json(references / "template-registry.json")
+        cause_root = {
+            "cause_id": "EC1", "event_id": "C01_1", "causal_role": "root_cause",
+            "step": 1, "stage": "planning", "responsible_actor": "prime_model",
+            "labels": {
+                "l1": None, "l2": None, "l3": None,
+                "module": "prime_model", "function": "F4",
+                "mechanism": "incomplete_information_use", "object": "tool_output",
+            },
+            "mapping_status": "exact", "explanation": "Synthetic root cause.",
+            "evidence_ids": ["E1"], "alternatives": [],
+        }
+        cause_recovery = {
+            "cause_id": "EC2", "event_id": "C01_2", "causal_role": "recovery_failure",
+            "step": 1, "stage": "execution", "responsible_actor": "prime_runtime",
+            "labels": {
+                "l1": None, "l2": None, "l3": None,
+                "module": "prime_runtime", "function": "R4",
+                "mechanism": "corrective_feedback_ignored",
+                "object": "corrective_feedback",
+            },
+            "mapping_status": "exact", "explanation": "Synthetic recovery failure.",
+            "evidence_ids": ["E1"], "alternatives": [],
+        }
+        data = {
+            "schema_version": "1.0", "skill_version": registry["skill_version"],
+            "case": {
+                "id": "synthetic", "framework": "agent_s4", "dataset": "Synthetic",
+                "task_id": "synthetic::multi", "instruction": "Inspect fixture",
+                "attempt": "fixture", "template_id": "agent_s4",
+                "template_sha256": registry["templates"]["agent_s4"]["sha256"],
+                "policy_id": registry["policy_id"], "adapter_version": "unknown",
+                "attribution_mode": "multi_cause",
+            },
+            "outcome": {
+                "completion": "unknown", "decision": "fail",
+                "basis": "Synthetic incomplete attempt.", "evidence_ids": [],
+            },
+            "contamination": {
+                "status": "not_observed", "evidence_ids": [], "impact": "none",
+                "provenance": "synthetic fixture", "reset_requirements": [],
+            },
+            "preconditions": [],
+            "goals": [{
+                "id": "CP1", "object": "fixture",
+                "requirement": "Inspect synthetic fixture", "status": "unknown",
+                "first_seen_step": 1, "baseline_state": "not inspected",
+                "this_attempt_actions": [], "evidence_ids": [],
+            }],
+            "coverage": {
+                "log_steps_read": [1], "screenshots_viewed": [],
+                "missing": ["No completion screenshot"], "truncations": [],
+                "unresolved": [], "scan_complete": False, "total_steps": 1,
+                "available_steps": [1], "screenshots_available": 0,
+                "screenshot_sources_available": [], "screenshots_index_complete": True,
+            },
+            "evidence": [{
+                "id": "E1", "source": "logs/step_001.txt", "kind": "module_output",
+                "step": 1, "phase": "decision", "locator": "STEP 1",
+                "observation": "Synthetic observation.",
+            }],
+            "process": [{
+                "start_step": 1, "end_step": 1, "summary": "Synthetic step",
+                "evidence_ids": ["E1"],
+            }],
+            "error_candidates": [
+                {
+                    "id": "EC1", "step": 1, "actor": "prime_model", "stage": "planning",
+                    "deviation": "Synthetic planning deviation",
+                    "consequence": "Synthetic block", "recovered": False,
+                    "evidence_ids": ["E1"],
+                },
+                {
+                    "id": "EC2", "step": 1, "actor": "prime_runtime",
+                    "stage": "execution", "deviation": "Synthetic recovery deviation",
+                    "consequence": "Synthetic retry failure", "recovered": False,
+                    "evidence_ids": ["E1"],
+                },
+            ],
+            "synthesis": {"summary": "Synthetic multi-cause synthesis."},
+            "attribution": {
+                "causes": [cause_root, cause_recovery],
+                "absence_reason": None,
+            },
+            "recovery_opportunity": {
+                "exists": "yes", "step": 1, "evidence_ids": ["E1"],
+                "attempted": "yes", "outcome": "failed",
+                "reason": "Synthetic retry failed.",
+            },
+            "template_gaps": [], "limitations": [],
+            "causal_events": [
+                {
+                    "id": "C01_1", "step": 1, "causal_role": "root_cause",
+                    "module": "prime_model", "function": "F4",
+                    "mechanism": "incomplete_information_use",
+                    "object": "tool_output", "summary": "Synthetic root cause.",
+                    "evidence_ids": ["E1"],
+                },
+                {
+                    "id": "C01_2", "step": 1, "causal_role": "recovery_failure",
+                    "module": "prime_runtime", "function": "R4",
+                    "mechanism": "corrective_feedback_ignored",
+                    "object": "corrective_feedback",
+                    "summary": "Synthetic recovery failure.",
+                    "evidence_ids": ["E1"],
+                },
+            ],
+        }
+        self.assertEqual(validator.validate_result(data, references=references), [])
+        legacy = copy.deepcopy(data)
+        legacy["attribution"] = {
+            "initial": cause_root, "recovery": cause_recovery,
+            "primary_selection": "legacy", "secondary_causes": [],
+            "absence_reason": None, "recovery_independence": "legacy",
+        }
+        self.assertTrue(any("attribution" in error for error in
+                            validator.validate_result(legacy, references=references)))
+
+    def test_compact_summary_preserves_multi_labels_without_primary(self):
+        from engine.attribution_output import compact_summary
+        output = {
+            "available": True,
+            "result_source": "result",
+            "outcome": {"decision": "fail", "completion": "not_completed"},
+            "synthesis": {"summary": "Synthetic summary"},
+            "attribution": {
+                "primary_cause_id": "EC1",
+                "causes": [
+                    {
+                        "cause_id": "EC1", "event_id": "C01_1",
+                        "causal_role": "root_cause",
+                        "responsible_actor": "prime_model", "stage": "planning",
+                        "step": 1,
+                        "labels": {
+                            "module": "prime_model", "function": "F4",
+                            "mechanism": "incomplete_information_use",
+                            "object": "tool_output",
+                        },
+                    },
+                    {
+                        "cause_id": "EC2", "event_id": "C01_2",
+                        "causal_role": "recovery_failure",
+                        "responsible_actor": "prime_runtime", "stage": "execution",
+                        "step": 1,
+                        "labels": {
+                            "module": "prime_runtime", "function": "R4",
+                            "mechanism": "corrective_feedback_ignored",
+                            "object": "corrective_feedback",
+                        },
+                    },
+                ],
+            },
+        }
+        summary = compact_summary(output)
+        self.assertNotIn("initial", summary)
+        self.assertEqual([cause["function"] for cause in summary["causes"]], ["F4", "R4"])
+        self.assertNotIn("primary_cause_id", summary)
+        output["attribution"]["causes"][0]["labels"] = "malformed"
+        malformed = compact_summary(output)
+        self.assertIsNone(malformed["causes"][0]["function"])
+
+    def test_compact_summary_single_cause_is_unchanged(self):
+        from engine.attribution_output import compact_summary
+        output = {
+            "available": True,
+            "result_source": "result",
+            "outcome": {"decision": "fail", "completion": "partial"},
+            "synthesis": {"summary": "Synthetic single-cause summary"},
+            "attribution": {
+                "initial": {
+                    "labels": {
+                        "l1": "goal", "l2": None, "l3": None,
+                        "module": None, "function": None,
+                        "mechanism": None, "object": None,
+                    },
+                    "responsible_actor": "prime_model",
+                    "stage": "understanding",
+                    "step": 2,
+                },
+            },
+        }
+        self.assertEqual(compact_summary(output), {
+            "available": True,
+            "result_source": "result",
+            "decision": "fail",
+            "completion": "partial",
+            "initial": {
+                "l1": "goal", "l2": None, "l3": None,
+                "function": None, "mechanism": None,
+                "actor": "prime_model", "stage": "understanding", "step": 2,
+            },
+            "summary": "Synthetic single-cause summary",
+        })
+
+    def test_wire_pruning_resolves_local_schema_refs(self):
+        schema = {
+            "$defs": {
+                "cause": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"cause_id": {"type": "string"}},
+                },
+            },
+            "type": "object",
+            "properties": {
+                "causes": {
+                    "type": "array",
+                    "items": {"$ref": "#/$defs/cause"},
+                },
+            },
+        }
+        projection = {"causes": [{"cause_id": "C1", "unexpected": True}]}
+        pruned = prune_unknown_properties(projection, schema, schema)
+        self.assertEqual(pruned, {"causes": [{"cause_id": "C1"}]})
 
     def test_template_registry_rejects_taxonomy_drift(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -388,7 +643,7 @@ class ReleaseTests(unittest.TestCase):
                 roots = ENGINE.command_read_roots([])
                 which.assert_called_once_with("codex-linux-sandbox")
             self.assertIn(link_dir, roots)
-            self.assertIn(target_dir, roots)
+            self.assertIn(target_dir.resolve(), roots)
             self.assertNotIn(Path("/"), roots)
 
     def test_linux_sandbox_helper_absent_does_not_expand_roots(self):
@@ -1026,6 +1281,67 @@ class AssemblyTests(unittest.TestCase):
         }])
         audit = run_case.read_json(self.workspace.parent / "stepwise_assembly_audit.json")
         self.assertEqual(audit["causal_events"], 1)
+
+    def test_multi_cause_drops_recovered_errors_from_final_events(self):
+        self.case["identity"]["framework"] = "agent_s4"
+        self.case["identity"]["attribution_mode"] = "multi_cause"
+        self.record["causal_events"] = [
+            {
+                "id": "C1", "causal_role": "root_cause", "module": "prime_model",
+                "function": "F4", "mechanism": "wrong_tool_selection",
+                "object": "tool_invocation", "summary": "Selected the wrong tool",
+                "evidence_indexes": [0],
+            },
+            {
+                "id": "C2", "causal_role": "recovered_error", "module": "tool_agent",
+                "function": "F6", "mechanism": "invalid_action_parameterization",
+                "object": "tool_invocation", "summary": "Recovered malformed call",
+                "evidence_indexes": [0],
+            },
+        ]
+        save(self.workspace / "step_judgments/step_001.json", self.record)
+        result = protocol.assemble(self.workspace, self.case, self.receipt)
+        self.assertEqual([event["causal_role"] for event in result["causal_events"]],
+                         ["root_cause"])
+        audit = run_case.read_json(self.workspace.parent / "stepwise_assembly_audit.json")
+        self.assertEqual(audit["causal_events"], 1)
+
+    def test_recovered_errors_are_persisted_in_a_dedicated_audit(self):
+        from engine.attribution_output import write_recovered_errors
+        self.case["identity"]["framework"] = "agent_s4"
+        self.case["identity"]["attribution_mode"] = "multi_cause"
+        self.record.update({
+            "verdict": "error",
+            "causal_events": [{
+                "id": "C1", "causal_role": "recovered_error", "module": "tool_agent",
+                "function": "F6", "mechanism": "invalid_action_parameterization",
+                "object": "tool_invocation", "summary": "Recovered malformed call",
+                "evidence_indexes": [0],
+            }],
+        })
+        save(self.workspace / "step_judgments/step_001.json", self.record)
+        summary = {
+            "synthesis": self.synthesis,
+            "goals": [{
+                "id": "CP1", "object": "Synthetic object",
+                "requirement": "Synthetic requirement is satisfied",
+                "first_seen_step": 1, "evidence_ids": ["E01_1"],
+            }],
+            "error_candidates": [{
+                "id": "EC1", "step": 1, "actor": "tool_agent",
+                "stage": "command_generation", "deviation": "Recovered malformed call",
+                "consequence": "Retried successfully", "recovered": True,
+                "evidence_ids": ["E01_1"],
+            }],
+        }
+        save(self.workspace / "global_summary.json", summary)
+        audit = write_recovered_errors(self.workspace.parent)
+        self.assertEqual(audit["count"], 1)
+        self.assertEqual(audit["recovered_errors"][0]["id"], "EC1")
+        self.assertEqual(audit["recovered_errors"][0]["function"], "F6")
+        self.assertTrue(audit["recovered_errors"][0]["recovered"])
+        self.assertFalse(audit["recovered_errors"][0]["final_cause_eligible"])
+        self.assertTrue((self.workspace.parent / "recovered_errors.json").is_file())
 
     def test_agent_s4_requires_causal_events_on_every_step(self):
         self.case["identity"]["framework"] = "agent_s4"
